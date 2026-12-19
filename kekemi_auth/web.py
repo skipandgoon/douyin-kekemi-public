@@ -65,6 +65,7 @@ SUPER_ADMIN_MUTATIONS = {
 }
 ADMIN_MUTATIONS = {
     ('POST', '/api/toggle_record_all'),
+    ('POST', '/api/default_watch'),
 }
 
 

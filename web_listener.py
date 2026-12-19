@@ -59,8 +59,17 @@ from leaderboards import (
     query_daily_boards,
     query_weekly_board,
     resolve_event_tickets,
+    resolve_hall_name,
     set_recipient_adjustment,
 )
+try:  # 榜单导出用；缺库时导出接口报错，但不影响监听主流程
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+except Exception:  # pragma: no cover
+    Workbook = None
+    Font = None
+    get_column_letter = None
 import response_cache
 import response_compress
 import security_headers
@@ -115,6 +124,60 @@ init_auth(app)
 # ========== 工具函数 ==========
 GENDER_MAP = {0: '未设置', 1: '男', 2: '女'}
 _TTWID = cu.dy_live_auth.cookie.get('ttwid', '')
+_TTWID_AT = time.time()
+_TTWID_TTL = 1800  # 30 分钟
+
+
+def _ttwid_refresh():
+    """重新申请 ttwid。
+
+    ttwid 会过期：过期后 profile/other 接口返回 HTTP 200 + **空 body**（不报错、
+    不带 status_code），只看异常根本查不出来。cookie 里带的那个只在启动时新鲜，
+    实测约 1 小时后失效，于是「解析失败 → 自动监听停在原地」。必须能自己续。
+    """
+    global _TTWID, _TTWID_AT
+    try:
+        r = requests.post(
+            'https://ttwid.bytedance.com/ttwid/union/register/',
+            json={"region": "cn", "aid": 1768, "needFid": False,
+                  "service": "www.ixigua.com",
+                  "migrate_info": {"ticket": "", "source": "node"},
+                  "cbUrlProtocol": "https", "union": True},
+            headers={'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/json'},
+            timeout=10)
+        tw = r.cookies.get('ttwid', '')
+        if tw:
+            _TTWID = tw
+            _TTWID_AT = time.time()
+            return tw
+    except Exception as exc:
+        print(f'[WARN] 刷新 ttwid 失败: {exc}', flush=True)
+    return ''
+
+
+def _ttwid():
+    if not _TTWID or time.time() - _TTWID_AT > _TTWID_TTL:
+        _ttwid_refresh()
+    return _TTWID
+
+
+def _profile_other(sec_uid, timeout=10):
+    """查主播资料（含 live_status / room_id）。空 body 时刷新 ttwid 重试一次。"""
+    params = {'device_platform': 'webapp', 'aid': '6383',
+              'sec_user_id': sec_uid, 'version_code': '170400', 'msToken': ''}
+    headers = {'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+               'Referer': f'https://www.douyin.com/user/{sec_uid}'}
+    resp = None
+    for _ in range(2):
+        resp = requests.get('https://www.douyin.com/aweme/v1/web/user/profile/other/',
+                            params=params, headers=headers,
+                            cookies={'ttwid': _ttwid()}, verify=True, timeout=timeout)
+        if resp.text.strip():
+            return resp.json()
+        _ttwid_refresh()
+    return {}
+
+
 _user_info_cache = {}
 _level_cache = {}
 _last_api_call = 0  # 限流时间戳
@@ -370,7 +433,42 @@ AUTO_WATCH_INTERVAL_SECONDS = 60
 
 
 
+def _default_watch_file():
+    """网页保存的默认监控名单，和 sqlite 同目录（都在 data 卷里，重建容器不丢）。"""
+    return os.path.join(os.path.dirname(_DB_PATH), 'default_watch.json')
+
+
+def _load_watch_file():
+    """返回网页保存的名单；文件不存在或坏了返回 None（= 没保存过）。"""
+    try:
+        with open(_default_watch_file(), encoding='utf-8') as f:
+            payload = json.load(f)
+        ids = payload.get('ids') if isinstance(payload, dict) else payload
+        if isinstance(ids, str):
+            ids = ids.split(',')
+        return [str(item).strip() for item in (ids or []) if str(item).strip()]
+    except Exception:
+        return None
+
+
+def _save_watch_file(ids):
+    path = _default_watch_file()
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump({'ids': list(ids), 'updated_at': int(time.time())}, f, ensure_ascii=False)
+    os.replace(tmp, path)  # 原子替换：写一半断电不会留下半截名单
+    return path
+
+
 def default_watch_ids():
+    """默认监控名单：网页保存过的为准，没保存过才读环境变量。
+
+    网页那份一旦保存就以它为准（包括保存成空名单）——否则从网页删掉一个号，
+    env 里那份又把它带回来，删除永远不生效。
+    """
+    file_ids = _load_watch_file()
+    if file_ids is not None:
+        return file_ids
     raw = os.environ.get('DEFAULT_WATCH_IDS', '')
     return [part.strip() for part in raw.split(',') if part.strip()]
 
@@ -1319,14 +1417,7 @@ def lookup_user(sec_uid):
             if elapsed < 0.3:
                 time.sleep(0.3 - elapsed)
             _last_api_call = time.time()
-            params = {'device_platform': 'webapp', 'aid': '6383',
-                      'sec_user_id': sec_uid, 'version_code': '170400', 'msToken': ''}
-            headers = {'User-Agent': 'Mozilla/5.0 ... Chrome/116.0.0.0',
-                       'Referer': f'https://www.douyin.com/user/{sec_uid}'}
-            resp = requests.get('https://www.douyin.com/aweme/v1/web/user/profile/other/',
-                                params=params, headers=headers,
-                                cookies={'ttwid': _TTWID}, verify=True, timeout=8)
-            j = resp.json()
+            j = _profile_other(sec_uid, timeout=8)
             if j.get('status_code') == 0 and 'user' in j:
                 u = j['user']
                 info = {'nickname': u.get('nickname','?'),
@@ -1398,13 +1489,7 @@ def get_room_id_by_douyin_id(douyin_id):
                 sec_uid = j['user_info']['sec_uid']
                 nickname = j['user_info']['nickname']
                 # 查直播状态
-                resp2 = requests.get('https://www.douyin.com/aweme/v1/web/user/profile/other/',
-                    params={'device_platform': 'webapp', 'aid': '6383',
-                            'sec_user_id': sec_uid, 'version_code': '170400', 'msToken': ''},
-                    headers={'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
-                             'Referer': f'https://www.douyin.com/user/{sec_uid}'},
-                    cookies={'ttwid': _TTWID}, verify=True, timeout=10)
-                j2 = resp2.json()
+                j2 = _profile_other(sec_uid)
                 if j2.get('status_code') == 0 and 'user' in j2:
                     u = j2['user']
                     return {'success': True, 'nickname': nickname,
@@ -1431,14 +1516,7 @@ def get_room_id_by_douyin_id(douyin_id):
                 sec_uid = sec.group(1)
                 try:
                     _auth_cookies = dict(cu.dy_live_auth.cookie)
-                    resp2 = requests.get(
-                        'https://www.douyin.com/aweme/v1/web/user/profile/other/',
-                        params={'device_platform': 'webapp', 'aid': '6383',
-                                'sec_user_id': sec_uid, 'version_code': '170400', 'msToken': ''},
-                        headers={'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
-                                 'Referer': f'https://www.douyin.com/user/{sec_uid}'},
-                        cookies={'ttwid': _TTWID}, verify=True, timeout=10)
-                    j2 = resp2.json()
+                    j2 = _profile_other(sec_uid)
                     if j2.get('status_code') == 0 and 'user' in j2:
                         u = j2['user']
                         return {'success': True, 'nickname': u.get('nickname', ''),
@@ -1531,6 +1609,12 @@ class RoomListener:
         self._last_anchor_lookup = 0
         self.is_private = False  # 是否为隐私直播间（sec_uid 为空即匿名模式）
         self.last_msg_time = time.time()  # 最后收到消息的时间，用于下播检测
+
+        # 抖音官方口径的统计（RoomStatsMessage / RoomUserSeqMessage 推送）
+        self.room_stats = {}
+        # 抖音官方贡献榜（RoomRankMessage 推送，与抖音里看到的一致）
+        self.official_ranks = []
+        self.official_ranks_at = 0
 
     def start(self):
         self.running = True
@@ -2086,6 +2170,89 @@ class RoomListener:
             print(f"[礼物目录] 房间 {self.room_id} 加载失败: {exc}", flush=True)
         return self._gift_catalog
 
+    def _handle_room_stats_payload(self, payload):
+        """抖音直播间统计消息：在线人数/累计观看（平台口径）。"""
+        try:
+            msg = Live_pb2.RoomStatsMessage()
+            msg.ParseFromString(payload)
+            self.room_stats = {
+                'display_short': msg.displayShort or '',
+                'display_long': msg.displayLong or '',
+                'display_value': int(msg.displayValue or 0),
+                'total': int(msg.total or 0),
+                'display_type': int(msg.displayType or 0),
+                'updated_at': int(time.time()),
+            }
+        except Exception:
+            pass
+
+    def _handle_room_user_seq(self, payload):
+        """抖音在线人数/累计观看（RoomUserSeqMessage）。"""
+        try:
+            msg = Live_pb2.RoomUserSeqMessage()
+            msg.ParseFromString(payload)
+            stats = dict(self.room_stats or {})
+            stats.update({
+                'online': int(msg.total or 0),
+                'online_text': msg.popStr or msg.totalStr or '',
+                'viewers_total': int(msg.totalUser or 0),
+                'viewers_total_text': msg.totalUserStr or '',
+                'updated_at': int(time.time()),
+            })
+            self.room_stats = stats
+            # ranksList 是抖音侧的观众榜（带 score / exactlyScore）
+            ranks = []
+            for i, rc in enumerate(msg.ranksList, start=1):
+                try:
+                    u = rc.user
+                    score_str = (
+                        str(rc.exactlyScore or '').strip()
+                        or str(rc.scoreDescription or '').strip()
+                        or (str(int(rc.score)) if rc.score else '')
+                    )
+                    ranks.append({
+                        'rank': int(rc.rank or i),
+                        'nickname': str(u.nickname or ''),
+                        'score_str': score_str,
+                        'score': int(rc.score or 0),
+                        'user_id': str(u.id or ''),
+                        'sec_uid': str(u.sec_uid or ''),
+                        'display_id': str(getattr(u, 'display_id', '') or ''),
+                    })
+                except Exception:
+                    continue
+            if ranks:
+                self.official_ranks = ranks
+                self.official_ranks_at = int(time.time())
+        except Exception:
+            pass
+
+    def _handle_room_rank(self, payload):
+        """抖音官方贡献榜（RoomRankMessage）：ranksList 带 scoreStr。"""
+        try:
+            msg = Live_pb2.RoomRankMessage()
+            msg.ParseFromString(payload)
+        except Exception:
+            return
+        rows = []
+        for i, r in enumerate(msg.ranksList, start=1):
+            try:
+                u = r.user
+                rows.append({
+                    'rank': i,
+                    'nickname': str(u.nickname or ''),
+                    'score_str': str(r.scoreStr or ''),
+                    'user_id': str(u.id or ''),
+                    'sec_uid': str(u.sec_uid or ''),
+                    'display_id': str(getattr(u, 'display_id', '') or ''),
+                })
+            except Exception:
+                continue
+        if rows and not self.official_ranks:
+            # RoomRankMessage 只带前三、且 scoreStr 常为空 → 仅在没有更全的榜单时兜底
+            self.official_ranks = rows
+            self.official_ranks_at = int(time.time())
+
     def _handle_gift_payload(self, payload, msg_id=0):
         """解析礼物、计算可验证钻石价值、保存并推送。"""
         msg = Live_pb2.GiftMessage()
@@ -2374,13 +2541,13 @@ class RoomListener:
                                     print(f"[礼物] 处理失败: {exc}", flush=True)
 
                             elif item.method == 'WebcastRoomStatsMessage':
-                                pass  # 忽略在线/累计，不刷屏
+                                self._handle_room_stats_payload(item.payload)
 
                             elif item.method == 'WebcastRoomRankMessage':
-                                pass  # 忽略排行榜，不刷屏
+                                self._handle_room_rank(item.payload)
 
                             elif item.method == 'WebcastRoomUserSeqMessage':
-                                pass  # 忽略榜一二三，不刷屏
+                                self._handle_room_user_seq(item.payload)
 
                             elif item.method == 'WebcastLinkmicPlaymodeMessage':
                                 self._update_linkmic_users(item.payload)
@@ -2620,6 +2787,9 @@ def status():
                 'mystery_count': listener.mystery_count,
                 'unique_count': len(set(m.get('sec_uid') for m in listener.recent_mysteries if m.get('sec_uid'))),
                 'online_count': len(listener.online_snapshot.read().get('records', [])),
+                'online_total': int((listener.room_stats or {}).get('online') or 0),
+                'online_text': str((listener.room_stats or {}).get('online_text') or ''),
+                'viewers_total_text': str((listener.room_stats or {}).get('viewers_total_text') or ''),
             })
     result['count'] = len(result['active'])
     return jsonify(result)
@@ -2636,6 +2806,45 @@ def toggle_record_all():
 def record_all_status():
     """获取当前录制状态"""
     return jsonify({'record_all': _record_all_enabled})
+
+
+@app.route('/api/default_watch', methods=['GET'])
+def get_default_watch():
+    """读取默认监控名单（抖音号）。source 说明它来自网页还是环境变量。"""
+    return jsonify({'success': True,
+                    'ids': default_watch_ids(),
+                    'source': 'file' if _load_watch_file() is not None else 'env'})
+
+
+@app.route('/api/default_watch', methods=['POST'])
+def set_default_watch():
+    """保存默认监控名单，并立刻补一轮监听（不等 60 秒那一轮）。
+
+    只影响「以后自动拉起哪些厅」：从名单里删掉的号，正在监听的那个厅
+    不立刻停（怕手滑掐断正在收的数据），等主播下播自然停止后就不再回来。
+    """
+    data = request.get_json(silent=True) or {}
+    raw = data.get('ids', [])
+    if isinstance(raw, str):
+        raw = re.split(r'[,，;；\s]+', raw)
+    ids = []
+    for item in raw or []:
+        value = str(item).strip()
+        if not value:
+            continue
+        if not _looks_like_douyin_id(value):
+            return jsonify({'success': False, 'error': f'不是抖音号：{value}'}), 400
+        if value not in ids:
+            ids.append(value)
+    if len(ids) > 50:
+        return jsonify({'success': False, 'error': '名单最多 50 个抖音号'}), 400
+    _save_watch_file(ids)
+    print(f'[自动监听] 名单已更新: {ids}', flush=True)
+    try:
+        auto_watch_tick()
+    except Exception as exc:
+        print(f'[自动监听] 保存后立即补录失败: {exc}', flush=True)
+    return jsonify({'success': True, 'ids': ids, 'source': 'file'})
 
 
 @app.route('/api/online/<room_id>')
@@ -2708,6 +2917,9 @@ def _online_audience_payload(room_id):
         'poll_interval': resolve_online_sync_interval(os.environ),
         'ranking_scope': 'beijing_today',
         'day_start': day_start,
+        'room_stats': dict(getattr(listener, 'room_stats', {}) or {}),
+        'official_rank': list(getattr(listener, 'official_ranks', []) or []),
+        'official_rank_at': int(getattr(listener, 'official_ranks_at', 0) or 0),
     }, 200
 
 @app.route('/api/real_names')
@@ -3290,6 +3502,179 @@ def daily_rank(room_id):
         return _cached_json(('daily', str(room_id), limit), build)
     except Exception as exc:
         return api_error(exc), 500
+
+
+# ===== 榜单导出（Excel） =====
+_XLSX_MIME = ('application/vnd.openxmlformats-officedocument'
+              '.spreadsheetml.sheet')
+_EXPORT_NAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+
+
+def _beijing_text(ts):
+    """时间戳 → 北京时间文本。容器时区是 UTC，直接 localtime 会差 8 小时。"""
+    if not ts:
+        return ''
+    return time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(int(ts) + 8 * 3600))
+
+
+def _fill_export_sheet(ws, header, rows, widths):
+    """写一张表：首行表头加粗、冻结首行、列宽给定。"""
+    for col, title in enumerate(header, start=1):
+        ws.cell(row=1, column=col, value=title).font = Font(bold=True)
+    for r, row in enumerate(rows, start=2):
+        for c, value in enumerate(row, start=1):
+            ws.cell(row=r, column=c, value=value)
+    ws.freeze_panes = 'A2'
+    for idx, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(idx)].width = width
+
+
+def _large_details_text(details):
+    """周榜主持行的「大额时段」压成一格文本，省得拆成多表。"""
+    parts = []
+    for item in details or []:
+        who = str(item.get('visitor_display') or item.get('visitor_key') or '?')
+        tickets = int(item.get('tickets') or 0)
+        slot_start = item.get('slot_start')
+        slot = ''
+        if slot_start:
+            slot = f"{_beijing_text(slot_start)[:16]}~{_beijing_text(item.get('slot_end'))[11:16]}"
+        parts.append(' '.join(x for x in (who, slot, f'{tickets}票') if x))
+    return '；'.join(parts)
+
+
+def build_rank_export(room_id, scope, week_start=None):
+    """把榜单做成 xlsx。返回 (字节, 文件名)。
+
+    昵称原样写入：抖音昵称里大量 Unicode 数学字母符号（𝑇、𝒞、ᴸᵘᵛ 等），
+    任何归一化都会让导出的表和页面上看到的名字对不上，所以这里一个字符都不改。
+    """
+    if Workbook is None:
+        raise RuntimeError('服务端缺少 openpyxl，无法导出 Excel')
+    from io import BytesIO
+    from urllib.parse import quote
+
+    now = int(time.time())
+    conn = sqlite3.connect(_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        room_name = resolve_hall_name(conn, room_id) or str(room_id)
+        if scope == 'weekly':
+            result = query_weekly_board(conn, room_id, now, week_start=week_start)
+            visitors = result.get('visitors') or []
+            hosts = result.get('hosts') or []
+            attach_consume_levels(visitors, 'sender_key')
+            scope_text = '周榜（每周六 00:00 北京时间结算）'
+            label = '周榜'
+        else:
+            result = query_daily_boards(conn, room_id, now)
+            visitors = result['visitors']
+            hosts = result['hosts']
+            scope_text = '日榜（北京时间当日）'
+            label = '日榜'
+        range_text = '{} ~ {}'.format(
+            _beijing_text(result.get('day_start') or result.get('period_start')),
+            _beijing_text(result.get('day_end') or result.get('period_end')),
+        )
+    finally:
+        conn.close()
+
+    attach_real_names(visitors, 'sender_key')
+    attach_real_names(hosts, 'recipient_key')
+
+    wb = Workbook()
+    info = wb.active
+    info.title = '说明'
+    _fill_export_sheet(
+        info, ('项目', '内容'),
+        [
+            ('直播间', room_name),
+            ('榜单', scope_text),
+            ('统计区间', range_text),
+            ('导出时间', _beijing_text(now)),
+            ('票数口径', '仅统计本工具监听期间捕获且票数可核算的礼物，票数 = 礼物单价 × 数量'),
+            ('数据来源', '抖音直播间实时消息（弹幕/礼物/在线名单）'),
+        ],
+        (14, 62),
+    )
+
+    _fill_export_sheet(
+        wb.create_sheet('游客榜'),
+        ('排名', '昵称', '真名', '票数', '礼物次数', '最近送礼时间', '消费等级', '标识'),
+        [
+            [
+                int(row.get('rank') or index),
+                str(row.get('display') or ''),
+                str(row.get('real_name') or ''),
+                int(row.get('tickets') or 0),
+                int(row.get('gift_events') or 0),
+                _beijing_text(row.get('last_gift_at')),
+                int(row.get('consume_level') or 0),
+                str(row.get('sender_key') or ''),
+            ]
+            for index, row in enumerate(visitors, start=1)
+        ],
+        (6, 26, 20, 10, 10, 20, 10, 34),
+    )
+
+    _fill_export_sheet(
+        wb.create_sheet('主持榜'),
+        ('排名', '主持昵称', '真名', '票数', '礼物次数', '最近收礼时间', '大额明细', '标识'),
+        [
+            [
+                int(row.get('rank') or index),
+                str(row.get('display') or ''),
+                str(row.get('real_name') or ''),
+                int(row.get('tickets') or 0),
+                int(row.get('gift_events') or 0),
+                _beijing_text(row.get('last_gift_at')),
+                _large_details_text(row.get('large_details')),
+                str(row.get('recipient_key') or ''),
+            ]
+            for index, row in enumerate(hosts, start=1)
+        ],
+        (6, 26, 20, 10, 10, 20, 44, 34),
+    )
+
+    buf = BytesIO()
+    wb.save(buf)
+    day_text = time.strftime('%Y%m%d', time.gmtime(now + 8 * 3600))
+    safe_name = _EXPORT_NAME_RE.sub('_', room_name).strip() or str(room_id)
+    filename = f'{label}_{safe_name}_{day_text}.xlsx'
+    return buf.getvalue(), filename, quote(filename)
+
+
+@app.route('/api/export/ranks/<room_id>')
+def export_ranks(room_id):
+    """导出榜单 Excel（.xlsx）。scope=daily（默认）或 weekly，weekly 可带 week_start。"""
+    denied = _deny_temporary_room(room_id)
+    if denied:
+        return denied
+    scope = str(request.args.get('scope') or 'daily').strip().lower()
+    if scope not in ('daily', 'weekly'):
+        return jsonify({'success': False, 'error': 'scope 只支持 daily / weekly'}), 400
+    week_start = None
+    raw_week_start = request.args.get('week_start')
+    if scope == 'weekly' and raw_week_start not in (None, ''):
+        try:
+            week_start = int(raw_week_start)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'error': 'week_start 必须是时间戳'}), 400
+    try:
+        payload, filename, quoted = build_rank_export(room_id, scope, week_start)
+    except LookupError as exc:
+        return business_error(exc, 404)
+    except Exception as exc:
+        return api_error(exc), 500
+    # 中文文件名走 RFC 5987：filename 给老浏览器兜底，filename* 给所有现代浏览器
+    headers = {
+        'Content-Disposition': (
+            'attachment; filename="rank_export.xlsx"; '
+            "filename*=UTF-8''" + quoted
+        ),
+        'Cache-Control': 'no-store',
+    }
+    return Response(payload, mimetype=_XLSX_MIME, headers=headers)
 
 
 @app.route('/api/admin/gift_assignments/<room_id>')

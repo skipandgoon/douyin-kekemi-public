@@ -6,6 +6,27 @@
 
 [English](README.en.md) · [完整功能](docs/FEATURES.md) · [配置与部署](docs/DEPLOYMENT.md) · [隐私与数据](docs/PRIVACY.md) · [更新记录](CHANGELOG.md)
 
+## 本仓库：fork 说明
+
+- **上游**：[kkray983681062-bit/douyin-kekemi-public](https://github.com/kkray983681062-bit/douyin-kekemi-public)（本 fork 基于 commit `1d40965`）
+- **本仓库**：[skipandgoon/douyin-kekemi-public](https://github.com/skipandgoon/douyin-kekemi-public)
+
+在 NAS 上实际跑了一段时间之后按使用需要补的改动，都是自用向的小功能，不改上游的数据结构和既有接口语义。
+
+| # | 改动 | 说明 |
+| --- | --- | --- |
+| 1 | 抖音官方在线人数 | 解析 `WebcastRoomStatsMessage` / `WebcastRoomUserSeqMessage`，在线名单上方显示「抖音显示在线 N 人 · 本场累计观看 X万+」。原「当前在线 N 人」易误读，改成「在线名单 N 人」（该接口固定只返回 100 条、不能翻页） |
+| 2 | 默认视图「全部」 | 进入页面默认落在 📋全部，而不是 🎯神秘人；停止监听后按当前视图重渲染（原来写死跳回神秘人） |
+| 3 | ttwid 自动续期 | ttwid 约 1 小时过期，过期后 `profile/other` 返回 HTTP 200 + 空 body，自动监听会**静默**失效（不报错、不打日志）。改为 30 分钟 TTL 自动续期 + 空响应刷新重试一次 |
+| 4 | 默认监控名单网页可配 | 页头新增 `⚙ 默认监控`，对应 `GET/POST /api/default_watch`；名单存 `data/default_watch.json`，**保存后以文件为准**（含保存成空名单），没保存过才读环境变量 `DEFAULT_WATCH_IDS`；保存即触发一轮 `auto_watch_tick()`，从名单里删掉的号不会掐断正在监听的厅 |
+| 5 | 榜单导出 Excel | 日榜 / 周榜页右上角「📥 导出 Excel」，`GET /api/export/ranks/<room_id>?scope=daily`，周榜另带 `scope=weekly&week_start=<时间戳>`；openpyxl 生成 3 个 sheet：说明 / 游客榜 / 主持榜 |
+| 6 | 日间模式 | 页头 ☀️ / 🌙 切换，主题记在 `localStorage`；样式全部走 `html[data-theme="light"]` 覆盖，不进深色主题的规则 |
+| 7 | Unicode 数学字母符号 | 抖音昵称里大量 𝑇 / 𝒞 / ᴸᵘᵛ 这类字符：搜索筛选按 NFKC 归一（搜 `T` 能命中 `𝑇.久季`）；字体栈加数学字体兜底，避免渲染成方块；**导出 Excel 一律原样保留，不做替换** |
+
+涉及文件：`web_listener.py`、`static/app.js`、`templates/index.html`、`static/style.css`，以及 `kekemi_auth/web.py`（仅把 `POST /api/default_watch` 归到管理员级改动）。
+
+> 说明：`data/default_watch.json` 与 `mystery_history.db` 同目录（都在 `data` 卷里），重建容器不会丢。
+
 ## 现有功能
 
 | 模块 | 能做什么 |
@@ -17,6 +38,8 @@
 | 弹幕公屏 | 展示文字聊天、送礼人、礼物及可确定的收礼主持；不展示进场刷屏；支持去重、翻看冻结与新消息提示 |
 | 日榜 | 按北京时间统计本厅当日游客送出票数、主持收到票数；默认展示前 20 名，可展开 |
 | 主持周榜 / 游客周榜 | 按房间查看周榜、可用历史时段及明细；同一已匹配身份的不同标识合并统计 |
+| 榜单导出 | 日榜 / 周榜一键导出 Excel：说明 / 游客榜 / 主持榜 三个 sheet（本 fork 新增） |
+| 日间模式 | 页头一键切换日间 / 夜间配色（本 fork 新增） |
 | 礼物库 | 搜索礼物、查看价格来源和未定价名称；维护礼物及皮肤名称对应单价，保留修改历史 |
 | 礼物归属修正 | 按送礼人或收礼主持搜索，修正归属及备注；保留原始互动记录 |
 | 主持文字静默提醒 | 按厅订阅、铃铛面板、未读计数及浏览器通知；默认 15 分钟无文字发言提醒，按 2 小时档计数并形成聊天快照 |

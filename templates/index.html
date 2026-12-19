@@ -4,8 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>克克咪</title>
-  <link rel="stylesheet" href="/static/style.css?v=35">
+  <link rel="stylesheet" href="/static/style.css?v=37">
   <script src="/static/anime.min.js"></script>
+  <script>try{if(localStorage.getItem('kekemi_theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 </head>
 {% set is_admin = current_user and current_user.role in ('admin', 'super_admin') %}
 <body data-current-role="{{ current_user.role if current_user else '' }}">
@@ -32,13 +33,26 @@
       </div>
       {% endif %}
       <div class="account-menu">
+        <button id="themeToggle" type="button" onclick="toggleTheme()">☀️ 日间</button>
         <span class="account-name">{{ current_user.username if current_user else '' }}</span>
+        {% if is_admin %}<button id="watchCfgBtn" type="button" onclick="toggleWatchConfig()">⚙ 默认监控</button>{% endif %}
         {% if is_admin %}<a href="/admin">Admin</a>{% endif %}
         {% if auth_enabled %}<button id="accountLogout" type="button" onclick="logoutAccount()">退出</button>{% endif %}
       </div>
     </div>
     {% if is_admin %}<div class="hint">支持：抖音号 · 直播间链接 · 主页链接</div>{% endif %}
   </div>
+  {% if is_admin %}
+  <div id="watchConfig" class="watch-config" style="display:none">
+    <div class="watch-config-label">默认监控抖音号（逗号或换行分隔，主播开播自动监听）</div>
+    <textarea id="watchInput" rows="2" placeholder="LL919000,021888josh"></textarea>
+    <div class="watch-config-row">
+      <button type="button" onclick="saveDefaultWatch()">保存</button>
+      <button type="button" onclick="toggleWatchConfig(false)">取消</button>
+      <span id="watchMsg" class="watch-msg"></span>
+    </div>
+  </div>
+  {% endif %}
   <div id="silencePanel" class="silence-panel"></div>
   <div id="toastLayer" class="toast-layer"></div>
 
@@ -46,8 +60,8 @@
     <span><span class="dot gray" id="dot"></span><span id="statusText">未连接</span></span>
     <span class="mode-group">
       <span id="statsText" class="stats-text" style="margin-right:4px"></span>
-      <span class="mode-btn active" id="modeMystery" onclick="switchMode('mystery')">🎯神秘人</span>
-      <span class="mode-btn" id="modeAll" onclick="switchMode('all')">📋全部</span>
+      <span class="mode-btn" id="modeMystery" onclick="switchMode('mystery')">🎯神秘人</span>
+      <span class="mode-btn active" id="modeAll" onclick="switchMode('all')">📋全部</span>
       <span class="mode-btn" id="modeFeed" onclick="switchMode('feed')">🖥公屏</span>
       <span class="mode-btn" id="modeDaily" onclick="switchMode('daily')">📊日榜</span>
       {% if is_admin %}
@@ -62,7 +76,7 @@
   <div id="roomSelector" class="room-selector"></div>
   <section id="dataPanel" class="data-panel">
     <div class="data-panel-toggle-row">
-      <span id="dataPanelTitle" class="data-panel-title">🎯 神秘人</span>
+      <span id="dataPanelTitle" class="data-panel-title">📋 全部</span>
       <button id="dataPanelToggle" class="data-panel-toggle" type="button" aria-expanded="true" aria-controls="dataPanelBody">收起 ↑</button>
     </div>
     <div id="dataPanelBody" class="data-panel-body">
@@ -87,6 +101,6 @@ window.KEKEMI_AUTH = {{ {
   'username': current_user.username if current_user else ''
 }|tojson }};
 </script>
-<script src="/static/app.js?v=49"></script>
+<script src="/static/app.js?v=51"></script>
 </body>
 </html>

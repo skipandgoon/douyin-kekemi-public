@@ -8,7 +8,7 @@ const FEED_BOTTOM_GAP = 60   // 距底部这么多像素以内算“跟随最新
 let feedLoadSeq = 0          // 公屏切房请求序号，防止旧房响应覆盖新房
 let disconnectTimers = {}   // room_id -> timer
 let recordAllEnabled = false  // 是否记录全部用户
-let currentView = 'mystery'   // mystery / all / feed / daily / hostWeekly / visitorWeekly / giftLibrary / giftAssignments / silence
+let currentView = 'all'   // mystery / all / feed / daily / hostWeekly / visitorWeekly / giftLibrary / giftAssignments / silence
 // 只能由 switchMode 改：面板显隐和按钮状态都归它管，绕过去就会出现
 // 「标题变了、下面还是上一个视图」。
 let lastRoomId = null         // 最近监听的房间，用于按钮切换停止
@@ -46,6 +46,31 @@ async function apiFetch(url, options = {}) {
 
 // 所有现有请求统一经过认证包装器，写操作自动携带 CSRF。
 const fetch = apiFetch
+
+// 昵称里常见 Unicode 数学字母符号（𝑇、𝒞、ᴸᵘᵛ 等，Unicode 数学字母数字块）。
+// 它们是"兼容字符"，NFKC 能还原成普通字母，所以搜索两边都先归一化：
+// 搜 "T" 也能命中 "𝑇.久季"。只处理比较用的键，显示永远用原文。
+function searchKey(text) {
+  const s = String(text === null || text === undefined ? '' : text)
+  return (typeof s.normalize === 'function' ? s.normalize('NFKC') : s).toLowerCase()
+}
+
+/* ---- 主题：日间 / 夜间 ---- */
+function applyTheme(theme) {
+  const light = theme === 'light'
+  if (light) document.documentElement.dataset.theme = 'light'
+  else delete document.documentElement.dataset.theme
+  const btn = document.getElementById('themeToggle')
+  if (btn) btn.textContent = light ? '🌙 夜间' : '☀️ 日间'
+}
+
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'
+  try { localStorage.setItem('kekemi_theme', next) } catch (_) {}
+  applyTheme(next)
+}
+
+try { applyTheme(localStorage.getItem('kekemi_theme') || 'dark') } catch (_) { applyTheme('dark') }
 
 async function logoutAccount() {
   const response = await apiFetch('/api/auth/logout', {method: 'POST'})
@@ -377,6 +402,51 @@ function stopAllAndClose() {
 
 function toggleRecordAll() {
   // 已废弃，由 switchMode 替代
+}
+
+/* ---- 默认监控名单（网页配置） ---- */
+function toggleWatchConfig(force) {
+  const box = document.getElementById('watchConfig')
+  if (!box) return
+  const show = force === undefined ? box.style.display === 'none' : !!force
+  box.style.display = show ? 'block' : 'none'
+  if (show) loadDefaultWatch()
+}
+
+function loadDefaultWatch() {
+  const input = document.getElementById('watchInput')
+  const msg = document.getElementById('watchMsg')
+  if (!input) return
+  fetch('/api/default_watch')
+    .then(r => r.json())
+    .then(d => {
+      if (!d.success) { if (msg) msg.textContent = d.error || '读取失败'; return }
+      input.value = (d.ids || []).join(', ')
+      if (msg) msg.textContent = d.source === 'file' ? '当前：网页保存' : '当前：环境变量（保存后改由网页管理）'
+    })
+    .catch(() => { if (msg) msg.textContent = '读取失败' })
+}
+
+async function saveDefaultWatch() {
+  const input = document.getElementById('watchInput')
+  const msg = document.getElementById('watchMsg')
+  if (!input) return
+  if (msg) msg.textContent = '保存中…'
+  try {
+    const r = await fetch('/api/default_watch', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: input.value})
+    })
+    const d = await r.json()
+    if (!d.success) { if (msg) msg.textContent = d.error || '保存失败'; return }
+    input.value = (d.ids || []).join(', ')
+    if (msg) msg.textContent = `已保存 ${(d.ids || []).length} 个号，正在拉起监听…`
+    // 刚保存的号会立刻被拉起，页面得重新对一次房间列表
+    setTimeout(() => window.location.reload(), 1500)
+  } catch (e) {
+    if (msg) msg.textContent = '保存失败：' + e
+  }
 }
 function switchView(view) {
   // 已废弃，由 switchMode 替代
@@ -1576,13 +1646,27 @@ function renderOnlineAudienceData(data, mysteryOnly = false) {
   const roomName = currentRooms[data.room_id]?.nickname || data.room_nickname || data.room_id || '?'
   const updateText = data.updated_at ? formatTime(data.updated_at) : '等待首次同步'
   const modeIcon = mysteryOnly ? '🎯' : '📋'
-  const modeTitle = mysteryOnly ? `当前在厅神秘人 ${records.length} 人` : `当前在线 ${records.length} 人`
+  const modeTitle = mysteryOnly ? `当前在厅神秘人 ${records.length} 人` : `在线名单 ${records.length} 人`
+  const rs = data.room_stats || {}
+  const officialRanks = data.official_rank || []
+  const statsBits = []
+  if (Number(rs.online || 0) > 0) statsBits.push(`抖音显示在线 ${Number(rs.online).toLocaleString('zh-CN')} 人`)
+  else if (rs.display_short) statsBits.push(`抖音显示 ${rs.display_short}`)
+  if (rs.viewers_total_text) statsBits.push(`本场累计观看 ${rs.viewers_total_text}`)
+  else if (Number(rs.viewers_total || 0) > 0) statsBits.push(`本场累计观看 ${Number(rs.viewers_total).toLocaleString('zh-CN')}`)
   let html = `<div class="online-summary">` +
     `<div><b>${modeIcon} ${escapeHtml(roomName)} · ${modeTitle}</b>` +
     `${data.stale ? '<span class="online-stale">数据暂时未更新，保留上次名单</span>' : ''}</div>` +
     `<span>抖音在线名单每${Number(data.poll_interval) || 3}秒同步 · 最近成功 <span id="onlineSyncTime">${updateText}</span></span>` +
     `<span>${mysteryOnly ? '显示当前在线的匿名神秘人与已解析神秘人；离厅后立即从本页隐藏。' : '麦上主持置顶；其余观众按本厅北京时间今日0点至现在的实时票数排序。名单不写入数据库。'}</span>` +
+    (statsBits.length ? `<span>${escapeHtml(statsBits.join(' · '))}</span>` : '') +
     `</div>`
+  if (!mysteryOnly && officialRanks.length) {
+    html += `<div style="margin:8px 0;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,.05)">` +
+      `<div style="font-weight:600;margin-bottom:4px">🏆 抖音官方贡献榜 · ${officialRanks.length} 人</div>` +
+      officialRanks.map(r => `<div style="display:flex;justify-content:space-between;font-size:13px;line-height:1.6"><span>#${Number(r.rank) || ''} ${escapeHtml(r.nickname || '?')}</span><span>${escapeHtml(r.score_str || '')}</span></div>`).join('') +
+      `</div>`
+  }
   if (records.length === 0) {
     const message = data.error || (mysteryOnly ? '当前在线名单中没有神秘人' : '正在等待抖音返回当前在线名单')
     html += `<div class="empty"><div class="icon">${modeIcon}</div>${escapeHtml(message)}</div>`
@@ -1705,11 +1789,9 @@ function giftPriceSourceText(source) {
 }
 
 function giftLibraryMatches(gift, query) {
-  const q = String(query || '').trim().toLowerCase()
+  const q = searchKey(query).trim()
   if (!q) return true
-  const name = String(gift.gift_name || '').toLowerCase()
-  const id = String(gift.gift_id || '').toLowerCase()
-  return name.includes(q) || id.includes(q)
+  return searchKey(gift.gift_name).includes(q) || searchKey(gift.gift_id).includes(q)
 }
 
 // 只渲染卡片部分。用 giftLibraryCache 的原始 index，保证 saveGiftPrice(index)
@@ -1913,6 +1995,7 @@ function saveGiftPrice(index) {
 
 let analyticsLoadSeq = 0
 let weeklyLoadSeq = 0
+let weeklySelectedStart = null   // 周榜当前选中的周期（导出 Excel 要跟着走）
 let giftAssignmentLoadSeq = 0
 let giftAssignmentCache = []
 let giftAssignmentSearch = ''
@@ -2009,7 +2092,8 @@ function renderDailyRanks() {
       const roomName = currentRooms[roomId]?.nickname || roomId
       const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · 今日日榜</b>` +
         `<strong>北京时间今日 00:00 至现在</strong></div>` +
-        `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span></div>` +
+        `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span>` +
+        `<button class="rank-export-btn" type="button" onclick="exportRanks('daily')">📥 导出 Excel</button></div>` +
         `<div class="daily-rank-grid">` +
         `<section class="daily-rank-column"><h3>💎 游客日榜</h3><p>今天在本厅送出票数</p>` +
         renderRankRows(visitors, 'sender_key', '今天暂无可核算送礼') +
@@ -2071,6 +2155,17 @@ function selectWeeklyPeriod(value) {
   renderWeeklyRanks(currentView, value || null)
 }
 
+// 榜单导出：同源 GET，浏览器自己下载（cookie 自动带上）
+function exportRanks(scope) {
+  const roomId = analyticsRoomId()
+  if (!roomId) return
+  let url = '/api/export/ranks/' + encodeURIComponent(roomId) + '?scope=' + encodeURIComponent(scope)
+  if (scope === 'weekly' && weeklySelectedStart) {
+    url += '&week_start=' + encodeURIComponent(weeklySelectedStart)
+  }
+  window.location.href = url
+}
+
 function renderWeeklyRanks(kind, weekStart) {
   const container = document.getElementById('events')
   const roomId = analyticsRoomId()
@@ -2082,6 +2177,7 @@ function renderWeeklyRanks(kind, weekStart) {
   }
   const requestSeq = ++weeklyLoadSeq
   const selectedStart = weekStart ? Number(weekStart) : null
+  weeklySelectedStart = selectedStart
   const baseUrl = '/api/admin/weekly_rank/' + encodeURIComponent(roomId)
   const params = []
   if (selectedStart) params.push('week_start=' + encodeURIComponent(selectedStart))
@@ -2109,7 +2205,8 @@ function renderWeeklyRanks(kind, weekStart) {
         `<strong>${escapeHtml(weeklyRangeText(data.period_start, data.period_end))}</strong></div>` +
         `<span>${data.locked ? '已于周六 00:00 结算并永久锁定' : '本周实时 · 每周六 00:00（北京时间）结算'}</span>` +
         `<select class="weekly-period-select" onchange="selectWeeklyPeriod(this.value)">` +
-        renderWeeklyPeriodOptions(periodData.periods || [], selectedStart) + `</select></div>`
+        renderWeeklyPeriodOptions(periodData.periods || [], selectedStart) + `</select>` +
+        `<button class="rank-export-btn" type="button" onclick="exportRanks('weekly')">📥 导出 Excel</button></div>`
       if (!records.length) {
         html += `<div class="empty"><div class="icon">${isHost ? '🎤' : '💎'}</div>本周期暂无可核算票数</div>`
       } else {
@@ -2201,12 +2298,12 @@ function setGiftAssignmentSearchBy(by) {
 }
 
 function giftAssignmentMatches(item) {
-  const term = giftAssignmentSearch.trim().toLowerCase()
+  const term = searchKey(giftAssignmentSearch).trim()
   if (!term) return true
   const hay = giftAssignmentSearchBy === 'recipient'
     ? String(item.adjusted_recipient_name || item.original_recipient_name || '')
     : String(item.display || '')
-  return hay.toLowerCase().includes(term)
+  return searchKey(hay).includes(term)
 }
 
 function paintGiftAssignmentList() {
@@ -2901,7 +2998,11 @@ function stopRoom(roomId) {
   updateFeedNewMessageButton()
   updateRoomSelector()
   updateHeaderState()
-  renderMysteries()
+  if (currentView === 'mystery') renderMysteries()
+  else if (currentView === 'all') renderAllRecords()
+  else if (currentView === 'daily') renderDailyRanks()
+  else if (currentView === 'giftLibrary') renderGiftLibrary()
+  else if (currentView === 'giftAssignments') renderGiftAssignments()
   return fetch('/api/stop', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
