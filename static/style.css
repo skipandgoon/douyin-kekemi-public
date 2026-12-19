@@ -764,3 +764,22 @@ html[data-theme="light"] .export-date-row input[type="date"] {
   border-color: rgba(100, 116, 139, 0.35);
 }
 .export-date-sep { opacity: 0.7; font-size: 13px; }
+
+/* 日榜面板的导出按钮组：导出区间 在 导出 Excel 左边 */
+.daily-export-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+
+/* 自选区间导出弹窗 */
+.export-modal{position:fixed;inset:0;z-index:3000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(4,8,16,.62);backdrop-filter:blur(2px)}
+.export-modal-box{width:min(420px,100%);max-width:420px;padding:16px 18px;border-radius:14px;border:1px solid rgba(148,163,184,.35);background:rgba(18,22,32,.98);color:#dbe3ef;box-shadow:0 18px 48px rgba(0,0,0,.45)}
+.export-modal-title{font-size:14px;font-weight:700;margin-bottom:6px}
+.export-modal-hint{font-size:11px;line-height:1.5;color:#8b98ab;margin-bottom:12px}
+.export-modal-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.export-modal-row input[type="date"]{flex:1 1 130px;min-width:130px;padding:8px 10px;border-radius:9px;border:1px solid rgba(148,163,184,.4);background:rgba(255,255,255,.08);color:inherit;font:inherit;font-size:13px}
+.export-modal-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.export-modal-actions button{padding:7px 14px;border-radius:9px;border:1px solid rgba(90,200,250,.4);background:rgba(90,200,250,.14);color:#9fd6ee;font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+.export-modal-actions button:hover{background:rgba(90,200,250,.24);color:#cbeaff}
+.export-date-sep{opacity:.7;font-size:12px}
+html[data-theme="light"] .export-modal-box{background:#fff;color:#1f2430;border-color:rgba(100,116,139,.3)}
+html[data-theme="light"] .export-modal-hint{color:#5b6675}
+html[data-theme="light"] .export-modal-row input[type="date"]{background:#fff;border-color:rgba(100,116,139,.35)}
+html[data-theme="light"] .export-modal-actions button{background:#eff6fb;border-color:rgba(56,132,166,.35);color:#2b6d8a}

@@ -2093,7 +2093,9 @@ function renderDailyRanks() {
       const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · 今日日榜</b>` +
         `<strong>北京时间今日 00:00 至现在</strong></div>` +
         `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span>` +
-        `<button class="rank-export-btn" type="button" onclick="exportRanks('daily')">📥 导出 Excel</button></div>` +
+        `<span class="daily-export-actions">` +
+        `<button class="rank-export-btn" type="button" onclick="openRangeExportDialog()">📥 导出区间</button>` +
+        `<button class="rank-export-btn" type="button" onclick="exportRanks('daily')">📥 导出 Excel</button></span></div>` +
         `<div class="daily-rank-grid">` +
         `<section class="daily-rank-column"><h3>💎 游客日榜</h3><p>今天在本厅送出票数</p>` +
         renderRankRows(visitors, 'sender_key', '今天暂无可核算送礼') +
@@ -2167,6 +2169,8 @@ function exportRanks(scope) {
 }
 
 // 自选区间导出：日期交给后端按北京日期解析（含首尾两天）
+// 入口在日榜面板「导出 Excel」左边，点开一个弹窗——日期输入不能放在日榜面板里，
+// 那个面板在开播时几秒就整块重绘一次，会把正在选日期的控件冲掉。
 function exportCfgMsg(text) {
   const el = document.getElementById('exportMsg')
   if (el) el.textContent = text || ''
@@ -2179,18 +2183,27 @@ function exportIsoDate(offsetDays) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
-function toggleExportConfig(force) {
-  const panel = document.getElementById('exportConfig')
-  if (!panel) return
-  const open = force === undefined ? panel.style.display === 'none' : !!force
-  panel.style.display = open ? '' : 'none'
-  if (!open) return
+function openRangeExportDialog() {
+  const modal = document.getElementById('exportRangeModal')
+  if (!modal) return
   const start = document.getElementById('exportStart')
   const end = document.getElementById('exportEnd')
   // 默认昨天到今天，正好是「18-19 日」这种最常见的问法
   if (start && !start.value) start.value = exportIsoDate(-1)
   if (end && !end.value) end.value = exportIsoDate(0)
   exportCfgMsg('')
+  modal.style.display = ''
+}
+
+function closeRangeExportDialog() {
+  const modal = document.getElementById('exportRangeModal')
+  if (modal) modal.style.display = 'none'
+}
+
+function exportRangeBackdrop(event) {
+  if (event && event.target && event.target.id === 'exportRangeModal') {
+    closeRangeExportDialog()
+  }
 }
 
 function exportRanksRange() {
@@ -2203,6 +2216,7 @@ function exportRanksRange() {
   exportCfgMsg('正在生成…')
   window.location.href = '/api/export/ranks/' + encodeURIComponent(roomId) +
     '?scope=range&start=' + encodeURIComponent(start) + '&end=' + encodeURIComponent(end)
+  closeRangeExportDialog()
 }
 
 function renderWeeklyRanks(kind, weekStart) {

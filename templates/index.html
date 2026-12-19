@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>克克咪</title>
-  <link rel="stylesheet" href="/static/style.css?v=40">
+  <link rel="stylesheet" href="/static/style.css?v=41">
   <script src="/static/anime.min.js"></script>
   <script>try{if(localStorage.getItem('kekemi_theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 </head>
@@ -35,7 +35,6 @@
       <div class="account-menu">
         <button id="themeToggle" type="button" onclick="toggleTheme()">☀️ 日间</button>
         <span class="account-name">{{ current_user.username if current_user else '' }}</span>
-        <button id="exportCfgBtn" type="button" onclick="toggleExportConfig()">📥 导出区间</button>
         {% if is_admin %}<button id="watchCfgBtn" type="button" onclick="toggleWatchConfig()">⚙ 默认监控</button>{% endif %}
         {% if is_admin %}<a href="/admin">Admin</a>{% endif %}
         {% if auth_enabled %}<button id="accountLogout" type="button" onclick="logoutAccount()">退出</button>{% endif %}
@@ -54,15 +53,20 @@
     </div>
   </div>
   {% endif %}
-  <div id="exportConfig" class="watch-config" style="display:none">
-    <div class="watch-config-label">导出榜单 Excel：自选日期区间（北京时间，含首尾两天）</div>
-    <div class="watch-config-row export-date-row">
-      <input type="date" id="exportStart">
-      <span class="export-date-sep">至</span>
-      <input type="date" id="exportEnd">
-      <button type="button" onclick="exportRanksRange()">📥 导出</button>
-      <button type="button" onclick="toggleExportConfig(false)">取消</button>
-      <span id="exportMsg" class="watch-msg"></span>
+  <div id="exportRangeModal" class="export-modal" style="display:none" onclick="exportRangeBackdrop(event)">
+    <div class="export-modal-box" role="dialog" aria-modal="true" aria-label="导出榜单区间">
+      <div class="export-modal-title">📥 导出榜单 Excel（自选日期区间）</div>
+      <div class="export-modal-hint">北京时间，含首尾两天；只覆盖本工具监听期间产生的数据。</div>
+      <div class="export-modal-row">
+        <input type="date" id="exportStart">
+        <span class="export-date-sep">至</span>
+        <input type="date" id="exportEnd">
+      </div>
+      <div class="export-modal-actions">
+        <button type="button" onclick="exportRanksRange()">📥 导出</button>
+        <button type="button" onclick="closeRangeExportDialog()">取消</button>
+        <span id="exportMsg" class="watch-msg"></span>
+      </div>
     </div>
   </div>
   <div id="silencePanel" class="silence-panel"></div>
@@ -113,6 +117,6 @@ window.KEKEMI_AUTH = {{ {
   'username': current_user.username if current_user else ''
 }|tojson }};
 </script>
-<script src="/static/app.js?v=52"></script>
+<script src="/static/app.js?v=53"></script>
 </body>
 </html>
