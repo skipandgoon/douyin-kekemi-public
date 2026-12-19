@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>克克咪</title>
-  <link rel="stylesheet" href="/static/style.css?v=41">
+  <link rel="stylesheet" href="/static/style.css?v=42">
   <script src="/static/anime.min.js"></script>
   <script>try{if(localStorage.getItem('kekemi_theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 </head>
@@ -69,6 +69,22 @@
       </div>
     </div>
   </div>
+  <div id="dayPickerModal" class="export-modal" style="display:none" onclick="dayPickerBackdrop(event)">
+    <div class="export-modal-box" role="dialog" aria-modal="true" aria-label="选择榜单日期">
+      <div class="export-modal-title">📅 看哪段时间的榜</div>
+      <div class="export-modal-hint">北京时间，含首尾两天；同一天 = 看那一天，跨天 = 看区间。历史时段数据不再变化。</div>
+      <div class="export-modal-row">
+        <input type="date" id="dayStart">
+        <span class="export-date-sep">至</span>
+        <input type="date" id="dayEnd">
+      </div>
+      <div class="export-modal-actions">
+        <button type="button" onclick="applyDayPicker()">查看</button>
+        <button type="button" onclick="closeDayPickerDialog()">取消</button>
+        <span id="dayPickerMsg" class="watch-msg"></span>
+      </div>
+    </div>
+  </div>
   <div id="silencePanel" class="silence-panel"></div>
   <div id="toastLayer" class="toast-layer"></div>
 
@@ -117,6 +133,6 @@ window.KEKEMI_AUTH = {{ {
   'username': current_user.username if current_user else ''
 }|tojson }};
 </script>
-<script src="/static/app.js?v=53"></script>
+<script src="/static/app.js?v=54"></script>
 </body>
 </html>

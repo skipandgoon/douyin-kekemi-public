@@ -2006,6 +2006,8 @@ function analyticsRoomId() {
 }
 
 let dailyRankShowAll = false
+// 日榜看哪段时间：两个都空 = 今天实时；相等 = 某一天；不同 = 区间（北京时间，含首尾）
+let dailyRankRange = {start: '', end: ''}
 
 function setDailyRankShowAll(value) {
   dailyRankShowAll = !!value
@@ -2078,11 +2080,10 @@ function renderDailyRanks() {
   // 只有首次进入或切了厅才显示加载占位。已经在看本厅日榜时静默刷新——
   // 每 2 秒「内容→转圈→内容」的闪烁正是无条件占位造成的。
   if (!showingDailyFor(container, roomId)) {
-    container.innerHTML = '<div class="empty"><div class="icon">⏳</div>正在加载今日日榜...</div>'
+    container.innerHTML = '<div class="empty"><div class="icon">⏳</div>正在加载榜单...</div>'
     container.dataset.dailyRoom = ''
   }
-  const limitParam = dailyRankShowAll ? '?limit=0' : ''
-  fetch('/api/daily_rank/' + encodeURIComponent(roomId) + limitParam)
+  fetch('/api/daily_rank/' + encodeURIComponent(roomId) + dailyRankQuery())
     .then(r => r.json())
     .then(data => {
       if (requestSeq !== analyticsLoadSeq || currentView !== 'daily' || analyticsRoomId() !== roomId) return
@@ -2090,18 +2091,30 @@ function renderDailyRanks() {
       const visitors = data.visitors || []
       const hosts = data.hosts || []
       const roomName = currentRooms[roomId]?.nickname || roomId
-      const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · 今日日榜</b>` +
-        `<strong>北京时间今日 00:00 至现在</strong></div>` +
+      const filtered = dailyRankIsFiltered()
+      const singleDay = filtered && dailyRankRange.start === dailyRankRange.end
+      const daySpan = filtered
+        ? (singleDay ? dailyRankRange.start : `${dailyRankRange.start.slice(5)} ~ ${dailyRankRange.end.slice(5)}`)
+        : ''
+      const titleTail = !filtered ? '今日日榜' : (singleDay ? `日榜 ${daySpan}` : `区间榜 ${daySpan}`)
+      const windowText = !filtered
+        ? '北京时间今日 00:00 至现在'
+        : (singleDay ? `北京时间 ${daySpan} 全天` : `北京时间 ${daySpan}（含首尾两天）`)
+      const dayWord = !filtered ? '今天' : (singleDay ? daySpan : '区间内')
+      const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · ${titleTail}</b>` +
+        `<strong>${windowText}</strong></div>` +
         `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span>` +
         `<span class="daily-export-actions">` +
+        `<button class="rank-export-btn" type="button" onclick="openDayPickerDialog()">📅 选日期</button>` +
+        (filtered ? `<button class="rank-export-btn" type="button" onclick="resetDailyRankRange()">↩ 回今天</button>` : '') +
         `<button class="rank-export-btn" type="button" onclick="openRangeExportDialog()">📥 导出区间</button>` +
         `<button class="rank-export-btn" type="button" onclick="exportRanks('daily')">📥 导出 Excel</button></span></div>` +
         `<div class="daily-rank-grid">` +
-        `<section class="daily-rank-column"><h3>💎 游客日榜</h3><p>今天在本厅送出票数</p>` +
-        renderRankRows(visitors, 'sender_key', '今天暂无可核算送礼') +
+        `<section class="daily-rank-column"><h3>💎 游客日榜</h3><p>${dayWord}在本厅送出票数</p>` +
+        renderRankRows(visitors, 'sender_key', '暂无可核算送礼') +
         rankMoreHtml(data.visitors_truncated, data.visitor_total, 'visitor') + `</section>` +
-        `<section class="daily-rank-column"><h3>🎤 主持日榜</h3><p>今天在本厅收到票数</p>` +
-        renderRankRows(hosts, 'recipient_key', '今天暂无可核算收礼') +
+        `<section class="daily-rank-column"><h3>🎤 主持日榜</h3><p>${dayWord}在本厅收到票数</p>` +
+        renderRankRows(hosts, 'recipient_key', '暂无可核算收礼') +
         rankMoreHtml(data.hosts_truncated, data.host_total, 'host') + `</section></div>`
       if (showingDailyFor(container, roomId) && html === lastDailyHtml) return
       lastDailyHtml = html
@@ -2165,7 +2178,70 @@ function exportRanks(scope) {
   if (scope === 'weekly' && weeklySelectedStart) {
     url += '&week_start=' + encodeURIComponent(weeklySelectedStart)
   }
+  // 正在看某一天/某个区间时，「导出 Excel」导的就是眼下这份榜，而不是今天
+  if (scope === 'daily' && dailyRankIsFiltered()) {
+    url = '/api/export/ranks/' + encodeURIComponent(roomId) +
+      '?scope=range&start=' + encodeURIComponent(dailyRankRange.start) +
+      '&end=' + encodeURIComponent(dailyRankRange.end)
+  }
   window.location.href = url
+}
+
+// ===== 日榜看哪段时间 =====
+function dailyRankIsFiltered() {
+  return !!(dailyRankRange.start && dailyRankRange.end)
+}
+
+function dailyRankQuery() {
+  const parts = []
+  if (dailyRankShowAll) parts.push('limit=0')
+  if (dailyRankIsFiltered()) {
+    parts.push('start=' + encodeURIComponent(dailyRankRange.start))
+    parts.push('end=' + encodeURIComponent(dailyRankRange.end))
+  }
+  return parts.length ? '?' + parts.join('&') : ''
+}
+
+function dayPickerMsg(text) {
+  const el = document.getElementById('dayPickerMsg')
+  if (el) el.textContent = text || ''
+}
+
+function openDayPickerDialog() {
+  const modal = document.getElementById('dayPickerModal')
+  if (!modal) return
+  const start = document.getElementById('dayStart')
+  const end = document.getElementById('dayEnd')
+  if (start) start.value = dailyRankRange.start || exportIsoDate(0)
+  if (end) end.value = dailyRankRange.end || exportIsoDate(0)
+  dayPickerMsg('')
+  modal.style.display = ''
+}
+
+function closeDayPickerDialog() {
+  const modal = document.getElementById('dayPickerModal')
+  if (modal) modal.style.display = 'none'
+}
+
+function dayPickerBackdrop(event) {
+  if (event && event.target && event.target.id === 'dayPickerModal') closeDayPickerDialog()
+}
+
+function applyDayPicker() {
+  const start = (document.getElementById('dayStart') || {}).value || ''
+  const end = (document.getElementById('dayEnd') || {}).value || ''
+  if (!start || !end) return dayPickerMsg('请先选开始和结束日期')
+  if (start > end) return dayPickerMsg('结束日期不能早于开始日期')
+  dailyRankRange = {start: start, end: end}
+  lastDailyHtml = ''
+  closeDayPickerDialog()
+  renderDailyRanks()
+}
+
+function resetDailyRankRange() {
+  dailyRankRange = {start: '', end: ''}
+  lastDailyHtml = ''
+  renderDailyRanks()
 }
 
 // 自选区间导出：日期交给后端按北京日期解析（含首尾两天）
@@ -2958,7 +3034,8 @@ setInterval(function refreshOnlinePage() {
   if (!pageIsVisible()) return
   if (currentView === 'all' && selectedRoomId) renderOnlineAudience(false)
   if (currentView === 'mystery' && selectedRoomId) renderOnlineAudience(true)
-  if (currentView === 'daily' && selectedRoomId) renderDailyRanks()
+  // 看历史日期/区间时数据不再变，没必要每 2 秒重拉
+  if (currentView === 'daily' && selectedRoomId && !dailyRankIsFiltered()) renderDailyRanks()
 }, 2000)
 setInterval(function refreshAdminBoards() {
   if (!pageIsVisible()) return

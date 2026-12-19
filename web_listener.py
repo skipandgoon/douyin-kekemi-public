@@ -3515,7 +3515,7 @@ def spender_rank(room_id):
 
 @app.route('/api/daily_rank/<room_id>')
 def daily_rank(room_id):
-    """公开的北京时间当日游客榜与主持榜。"""
+    """公开的北京时间当日游客榜与主持榜；带 date / start+end 时看指定日期或区间。"""
     denied = _deny_temporary_room(room_id)
     if denied:
         return denied
@@ -3525,12 +3525,38 @@ def daily_rank(room_id):
         limit = RANK_PAGE_SIZE if raw_limit in (None, '') else max(0, int(raw_limit))
     except (TypeError, ValueError):
         limit = RANK_PAGE_SIZE
+    # 不传日期就是「今天实时」；date=YYYY-MM-DD 看某一天；start+end 看一段区间
+    raw_date = str(request.args.get('date') or '').strip()
+    raw_start = str(request.args.get('start') or '').strip() or raw_date
+    raw_end = str(request.args.get('end') or '').strip() or raw_date
+    win_start = win_end = None
+    if raw_start or raw_end:
+        if not (raw_start and raw_end):
+            return jsonify({
+                'success': False,
+                'error': 'start 和 end 要一起给（YYYY-MM-DD）',
+            }), 400
+        try:
+            win_start = _beijing_date_to_ts(raw_start)
+            win_end = _beijing_date_to_ts(raw_end, end_of_day=True)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if win_end < win_start:
+            return jsonify({
+                'success': False,
+                'error': '结束日期不能早于开始日期',
+            }), 400
+        if win_end - win_start > 366 * 86400:
+            return jsonify({'success': False, 'error': '查看区间不要超过 1 年'}), 400
 
     def build():
         conn = sqlite3.connect(_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
-            result = query_daily_boards(conn, room_id, int(time.time()))
+            if win_start is not None:
+                result = query_range_boards(conn, room_id, win_start, win_end)
+            else:
+                result = query_daily_boards(conn, room_id, int(time.time()))
         finally:
             conn.close()
         visitors = result['visitors']
@@ -3542,13 +3568,25 @@ def daily_rank(room_id):
         # 只给真正要发出去的行补真名，省掉尾巴那一百多号人的查询
         attach_real_names(visitors, 'sender_key')
         attach_real_names(hosts, 'recipient_key')
+        if win_start is None:
+            scope_text = 'beijing_today'
+            note = '仅统计本工具今天监听期间捕获且票数可核算的礼物。'
+        elif raw_start == raw_end:
+            scope_text = 'beijing_day'
+            note = '仅统计本工具在 {} 监听期间捕获且票数可核算的礼物。'.format(raw_start)
+        else:
+            scope_text = 'beijing_range'
+            note = '仅统计本工具在 {} ~ {} 监听期间捕获且票数可核算的礼物。'.format(
+                raw_start, raw_end)
         return {
             'success': True,
             'room_id': str(room_id),
-            'scope': 'beijing_today',
+            'scope': scope_text,
+            'start': raw_start,
+            'end': raw_end,
             'day_start': result['day_start'],
             'day_end': result['day_end'],
-            'note': '仅统计本工具今天监听期间捕获且票数可核算的礼物。',
+            'note': note,
             'visitors': visitors,
             'hosts': hosts,
             'visitor_total': visitor_total,
@@ -3557,8 +3595,8 @@ def daily_rank(room_id):
             'hosts_truncated': bool(limit) and host_total > limit,
         }, 200
     try:
-        # limit 决定发多少行，必须进缓存键，否则截断版会被当全量返回
-        return _cached_json(('daily', str(room_id), limit), build)
+        # limit / 日期区间决定发什么，都必须进缓存键，否则截断版会被当全量返回
+        return _cached_json(('daily', str(room_id), limit, raw_start, raw_end), build)
     except Exception as exc:
         return api_error(exc), 500
 
