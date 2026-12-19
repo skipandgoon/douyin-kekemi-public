@@ -629,8 +629,19 @@ h1{font-size:26px;text-align:center;padding:12px 0 8px;background:linear-gradien
 .watch-config-row button + button{background:#333;color:#bbb}
 .watch-msg{font-size:12px;color:#888}
 
-/* ---- Unicode 数学字母符号（𝑇 𝒞 𝓍 ᴸᵘᵛ 等）字体兜底：别渲染成方块 ---- */
-body,input,textarea,select,button{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Segoe UI Symbol','Cambria Math','STIX Two Math','Apple Symbols','Noto Sans Math','Noto Sans Symbols 2',sans-serif}
+/* ---- Unicode 数学字母符号（𝑇 𝒞 𝓍 ᴸᵘᵛ 等）字体兜底：别渲染成方块 ----
+   光靠系统字体不够：鸿蒙/安卓/iOS 上普遍没有数学字体，名字直接变方块。
+   这里自带一份 Noto Sans Math（OFL），用 unicode-range 限定只在这些码位上生效，
+   所以普通文字完全不受影响；没出现这些字符时浏览器也不会去下这个文件。 */
+@font-face{
+  font-family:'KekemiMath';
+  font-style:normal;
+  font-weight:400;
+  font-display:swap;
+  src:url('/static/fonts/noto-sans-math.woff2') format('woff2');
+  unicode-range:U+1D400-1D7FF,U+1D2C-1D6A,U+2070-209F,U+02B0-02FF;
+}
+body,input,textarea,select,button{font-family:'KekemiMath',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Segoe UI Symbol','Cambria Math','STIX Two Math','Apple Symbols','Noto Sans Math','Noto Sans Symbols 2',sans-serif}
 
 /* ---- 榜单导出（Excel）按钮 ---- */
 .rank-export-btn{border:1px solid rgba(90,200,250,.35);border-radius:999px;background:rgba(90,200,250,.12);color:#8fcfea;padding:5px 12px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;transition:background .2s,color .2s}
