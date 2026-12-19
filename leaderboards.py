@@ -340,10 +340,8 @@ def _rank_rows(rows, key_name):
     return records
 
 
-def query_daily_boards(conn, room_id, now):
-    init_leaderboard_schema(conn)
-    day_start, day_end = beijing_day_bounds(now)
-    cutoff = min(int(now), day_end - 1)
+def _boards_between(conn, room_id, start, cutoff):
+    """按 [start, cutoff] 时间窗（含两端）统计游客/主持票数。"""
     visitors = conn.execute('''
         SELECT
             CASE
@@ -363,7 +361,7 @@ def query_daily_boards(conn, room_id, now):
           AND i.ticket_count > 0
         GROUP BY sender_key
         ORDER BY tickets DESC, last_gift_at DESC, sender_key ASC
-    ''', (str(room_id), day_start, cutoff)).fetchall()
+    ''', (str(room_id), start, cutoff)).fetchall()
     hosts = conn.execute('''
         SELECT
             COALESCE(
@@ -394,10 +392,40 @@ def query_daily_boards(conn, room_id, now):
             'room:' || i.room_id
         )
         ORDER BY tickets DESC, last_gift_at DESC, 1 ASC
-    ''', (str(room_id), day_start, cutoff)).fetchall()
+    ''', (str(room_id), start, cutoff)).fetchall()
+    return visitors, hosts
+
+
+def query_daily_boards(conn, room_id, now):
+    init_leaderboard_schema(conn)
+    day_start, day_end = beijing_day_bounds(now)
+    cutoff = min(int(now), day_end - 1)
+    visitors, hosts = _boards_between(conn, room_id, day_start, cutoff)
     return {
         'day_start': day_start,
         'day_end': day_end,
+        'visitors': _rank_rows(
+            merge_rows_by_identity(conn, visitors, 'sender_key'), 'sender_key'),
+        'hosts': _rank_rows(
+            merge_rows_by_identity(conn, hosts, 'recipient_key'),
+            'recipient_key'),
+    }
+
+
+def query_range_boards(conn, room_id, start, end):
+    """跨天区间榜：统计 [start, end]（秒级时间戳，含两端）内的礼物。
+
+    与日榜同一套口径，只是时间窗由调用方给——导出「18-19日」这种自选区间用。
+    """
+    init_leaderboard_schema(conn)
+    start = int(start)
+    end = int(end)
+    if end < start:
+        raise ValueError('end 不能早于 start')
+    visitors, hosts = _boards_between(conn, room_id, start, end)
+    return {
+        'day_start': start,
+        'day_end': end + 1,
         'visitors': _rank_rows(
             merge_rows_by_identity(conn, visitors, 'sender_key'), 'sender_key'),
         'hosts': _rank_rows(

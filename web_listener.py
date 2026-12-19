@@ -2,7 +2,7 @@
 
 Flask Web 服务，供本机浏览器查看在线观众、匿名用户和互动数据。
 """
-import sys, os, time, gzip, zlib, json, threading, queue, re, requests, urllib3, hashlib
+import sys, os, time, gzip, zlib, json, threading, queue, re, requests, urllib3, hashlib, calendar
 from collections import deque
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -57,6 +57,7 @@ from leaderboards import (
     list_adjustable_gifts,
     list_week_periods,
     query_daily_boards,
+    query_range_boards,
     query_weekly_board,
     resolve_event_tickets,
     resolve_hall_name,
@@ -3566,6 +3567,7 @@ def daily_rank(room_id):
 _XLSX_MIME = ('application/vnd.openxmlformats-officedocument'
               '.spreadsheetml.sheet')
 _EXPORT_NAME_RE = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_EXPORT_DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
 
 
 def _beijing_text(ts):
@@ -3601,7 +3603,8 @@ def _large_details_text(details):
     return '；'.join(parts)
 
 
-def build_rank_export(room_id, scope, week_start=None):
+def build_rank_export(room_id, scope, week_start=None,
+                      range_start=None, range_end=None):
     """把榜单做成 xlsx。返回 (字节, 文件名)。
 
     昵称原样写入：抖音昵称里大量 Unicode 数学字母符号（𝑇、𝒞、ᴸᵘᵛ 等），
@@ -3624,6 +3627,15 @@ def build_rank_export(room_id, scope, week_start=None):
             attach_consume_levels(visitors, 'sender_key')
             scope_text = '周榜（每周六 00:00 北京时间结算）'
             label = '周榜'
+        elif scope == 'range':
+            if range_start is None or range_end is None:
+                raise ValueError('scope=range 需要 start 和 end（YYYY-MM-DD）')
+            result = query_range_boards(
+                conn, room_id, range_start, range_end)
+            visitors = result['visitors']
+            hosts = result['hosts']
+            scope_text = '区间榜（北京时间，含首尾两天）'
+            label = '区间'
         else:
             result = query_daily_boards(conn, room_id, now)
             visitors = result['visitors']
@@ -3700,21 +3712,40 @@ def build_rank_export(room_id, scope, week_start=None):
 
     buf = BytesIO()
     wb.save(buf)
-    day_text = time.strftime('%Y%m%d', time.gmtime(now + 8 * 3600))
+    if scope == 'range':
+        day_text = '{}_{}'.format(
+            time.strftime('%Y%m%d', time.gmtime(range_start + 8 * 3600)),
+            time.strftime('%Y%m%d', time.gmtime(range_end + 8 * 3600)),
+        )
+    else:
+        day_text = time.strftime('%Y%m%d', time.gmtime(now + 8 * 3600))
     safe_name = _EXPORT_NAME_RE.sub('_', room_name).strip() or str(room_id)
     filename = f'{label}_{safe_name}_{day_text}.xlsx'
     return buf.getvalue(), filename, quote(filename)
 
 
+def _beijing_date_to_ts(text, end_of_day=False):
+    """'YYYY-MM-DD'（北京日期）→ 该日 00:00:00 或 23:59:59 的秒级时间戳。"""
+    text = str(text or '').strip()
+    if not _EXPORT_DATE_RE.fullmatch(text):
+        raise ValueError('日期格式必须是 YYYY-MM-DD：{}'.format(text))
+    base = int(calendar.timegm(time.strptime(text, '%Y-%m-%d'))) - 8 * 3600
+    return base + 86400 - 1 if end_of_day else base
+
+
 @app.route('/api/export/ranks/<room_id>')
 def export_ranks(room_id):
-    """导出榜单 Excel（.xlsx）。scope=daily（默认）或 weekly，weekly 可带 week_start。"""
+    """导出榜单 Excel（.xlsx）。
+
+    scope=daily（默认，北京时间当日）/ weekly（可带 week_start）/
+    range（自选区间：start & end，格式 YYYY-MM-DD，含首尾两天）。
+    """
     denied = _deny_temporary_room(room_id)
     if denied:
         return denied
     scope = str(request.args.get('scope') or 'daily').strip().lower()
-    if scope not in ('daily', 'weekly'):
-        return jsonify({'success': False, 'error': 'scope 只支持 daily / weekly'}), 400
+    if scope not in ('daily', 'weekly', 'range'):
+        return jsonify({'success': False, 'error': 'scope 只支持 daily / weekly / range'}), 400
     week_start = None
     raw_week_start = request.args.get('week_start')
     if scope == 'weekly' and raw_week_start not in (None, ''):
@@ -3722,8 +3753,20 @@ def export_ranks(room_id):
             week_start = int(raw_week_start)
         except (TypeError, ValueError):
             return jsonify({'success': False, 'error': 'week_start 必须是时间戳'}), 400
+    range_start = range_end = None
+    if scope == 'range':
+        try:
+            range_start = _beijing_date_to_ts(request.args.get('start'))
+            range_end = _beijing_date_to_ts(request.args.get('end'), end_of_day=True)
+        except ValueError as exc:
+            return jsonify({'success': False, 'error': str(exc)}), 400
+        if range_end < range_start:
+            return jsonify({'success': False, 'error': '结束日期不能早于开始日期'}), 400
+        if range_end - range_start > 366 * 86400:
+            return jsonify({'success': False, 'error': '导出区间不要超过 1 年'}), 400
     try:
-        payload, filename, quoted = build_rank_export(room_id, scope, week_start)
+        payload, filename, quoted = build_rank_export(
+            room_id, scope, week_start, range_start, range_end)
     except LookupError as exc:
         return business_error(exc, 404)
     except Exception as exc:

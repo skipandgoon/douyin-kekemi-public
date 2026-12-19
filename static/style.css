@@ -747,3 +747,20 @@ html[data-theme="light"] .watch-config{background:rgba(255,255,255,.94);border-c
 html[data-theme="light"] .watch-config-label,html[data-theme="light"] .watch-msg{color:#6b7280}
 html[data-theme="light"] .watch-config textarea{background:#fff;color:#1f2430;border-color:#d5dae2}
 html[data-theme="light"] .watch-config-row button+button{background:#e6e9ef;color:#414954}
+
+/* 自选区间导出：两个日期输入 + 分隔符，小屏换行 */
+.export-date-row { flex-wrap: wrap; align-items: center; }
+.export-date-row input[type="date"] {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(255, 255, 255, 0.08);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+html[data-theme="light"] .export-date-row input[type="date"] {
+  background: #fff;
+  border-color: rgba(100, 116, 139, 0.35);
+}
+.export-date-sep { opacity: 0.7; font-size: 13px; }

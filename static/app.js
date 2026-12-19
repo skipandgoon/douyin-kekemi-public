@@ -2166,6 +2166,45 @@ function exportRanks(scope) {
   window.location.href = url
 }
 
+// 自选区间导出：日期交给后端按北京日期解析（含首尾两天）
+function exportCfgMsg(text) {
+  const el = document.getElementById('exportMsg')
+  if (el) el.textContent = text || ''
+}
+
+function exportIsoDate(offsetDays) {
+  const d = new Date()
+  d.setDate(d.getDate() + (offsetDays || 0))
+  const pad = value => String(value).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function toggleExportConfig(force) {
+  const panel = document.getElementById('exportConfig')
+  if (!panel) return
+  const open = force === undefined ? panel.style.display === 'none' : !!force
+  panel.style.display = open ? '' : 'none'
+  if (!open) return
+  const start = document.getElementById('exportStart')
+  const end = document.getElementById('exportEnd')
+  // 默认昨天到今天，正好是「18-19 日」这种最常见的问法
+  if (start && !start.value) start.value = exportIsoDate(-1)
+  if (end && !end.value) end.value = exportIsoDate(0)
+  exportCfgMsg('')
+}
+
+function exportRanksRange() {
+  const roomId = analyticsRoomId()
+  if (!roomId) return exportCfgMsg('请先监听并选择一个直播间')
+  const start = (document.getElementById('exportStart') || {}).value || ''
+  const end = (document.getElementById('exportEnd') || {}).value || ''
+  if (!start || !end) return exportCfgMsg('请先选开始和结束日期')
+  if (start > end) return exportCfgMsg('结束日期不能早于开始日期')
+  exportCfgMsg('正在生成…')
+  window.location.href = '/api/export/ranks/' + encodeURIComponent(roomId) +
+    '?scope=range&start=' + encodeURIComponent(start) + '&end=' + encodeURIComponent(end)
+}
+
 function renderWeeklyRanks(kind, weekStart) {
   const container = document.getElementById('events')
   const roomId = analyticsRoomId()
