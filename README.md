@@ -21,7 +21,7 @@
 | 4 | 默认监控名单网页可配 | 页头新增 `⚙ 默认监控`，对应 `GET/POST /api/default_watch`；名单存 `data/default_watch.json`，**保存后以文件为准**（含保存成空名单），没保存过才读环境变量 `DEFAULT_WATCH_IDS`；保存即触发一轮 `auto_watch_tick()`，从名单里删掉的号不会掐断正在监听的厅 |
 | 5 | 榜单导出 Excel | 日榜 / 周榜页右上角「📥 导出 Excel」，`GET /api/export/ranks/<room_id>?scope=daily`，周榜另带 `scope=weekly&week_start=<时间戳>`；openpyxl 生成 3 个 sheet：说明 / 游客榜 / 主持榜 |
 | 6 | 日间模式 | 页头 ☀️ / 🌙 切换，主题记在 `localStorage`；样式全部走 `html[data-theme="light"]` 覆盖，不进深色主题的规则 |
-| 7 | Unicode 数学字母符号 | 抖音昵称里大量 𝑇 / 𝒞 / ᴸᵘᵛ 这类字符：搜索筛选按 NFKC 归一（搜 `T` 能命中 `𝑇.久季`）；字体栈加数学字体兜底，避免渲染成方块；**导出 Excel 一律原样保留，不做替换** |
+| 7 | Unicode 数学字母符号 | 抖音昵称里大量 𝑇 / 𝒞 这类字符：搜索筛选按 NFKC 归一；字体栈加数学字体兜底，避免渲染成方块；**导出 Excel 一律原样保留，不做替换** |
 
 涉及文件：`web_listener.py`、`static/app.js`、`templates/index.html`、`static/style.css`，以及 `kekemi_auth/web.py`（仅把 `POST /api/default_watch` 归到管理员级改动）。
 
