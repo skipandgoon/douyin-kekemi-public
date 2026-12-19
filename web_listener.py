@@ -977,6 +977,64 @@ def attach_real_names(rows, key_field):
     return rows
 
 
+def attach_douyin_ids(rows, key_field):
+    """给榜单行盖上抖音号（抖音号 = 资料里的 unique_id）。
+
+    和 attach_real_names 同一套键：'id:<identity_id>' 是榜单按身份合并后的规范键，
+    其余是 sec_uid。先查永久身份库，库里没有再用 mystery_records 的 extra 里存的
+    unique_id 兜底——查不到就留空串（不是每个用户都下发了抖音号）。
+    """
+    rows = list(rows or [])
+    keys = {str(row.get(key_field) or '') for row in rows}
+    keys.discard('')
+    merged_ids = {}
+    for key in keys:
+        if _MERGED_KEY_RE.fullmatch(key):
+            merged_ids[int(key[3:])] = key
+    keys = {k for k in keys if not k.startswith('display:') and not k.startswith('id:')}
+    found = {}
+    conn = None
+    try:
+        conn = sqlite3.connect(_DB_PATH)
+        if merged_ids:
+            placeholders = ','.join('?' * len(merged_ids))
+            for row in conn.execute(
+                f'SELECT id, douyin_id FROM identity_profiles '
+                f'WHERE id IN ({placeholders})', sorted(merged_ids),
+            ):
+                found[merged_ids[int(row[0])]] = str(row[1] or '')
+        if keys:
+            placeholders = ','.join('?' * len(keys))
+            ordered = sorted(keys)
+            for row in conn.execute(
+                f'SELECT i.identifier_value, p.douyin_id '
+                f'FROM identity_identifiers i '
+                f'JOIN identity_profiles p ON p.id = i.identity_id '
+                f'WHERE i.identifier_value IN ({placeholders})', ordered,
+            ):
+                found[str(row[0])] = str(row[1] or '')
+            for row in conn.execute(
+                f'SELECT sec_uid, extra FROM mystery_records '
+                f'WHERE sec_uid IN ({placeholders})', ordered,
+            ):
+                key = str(row[0])
+                if found.get(key):
+                    continue
+                try:
+                    extra = json.loads(row[1] or '{}')
+                except Exception:
+                    continue
+                found[key] = str(extra.get('unique_id') or '')
+    except Exception as exc:
+        print(f'[抖音号] 查询失败: {exc}', flush=True)
+    finally:
+        if conn is not None:
+            conn.close()
+    for row in rows:
+        row['douyin_id'] = str(found.get(str(row.get(key_field) or '')) or '').strip()
+    return rows
+
+
 def chat_event_key(display, timestamp, content):
     """聊天的去重键。
 
@@ -3581,6 +3639,8 @@ def build_rank_export(room_id, scope, week_start=None):
 
     attach_real_names(visitors, 'sender_key')
     attach_real_names(hosts, 'recipient_key')
+    attach_douyin_ids(visitors, 'sender_key')
+    attach_douyin_ids(hosts, 'recipient_key')
 
     wb = Workbook()
     info = wb.active
@@ -3600,11 +3660,12 @@ def build_rank_export(room_id, scope, week_start=None):
 
     _fill_export_sheet(
         wb.create_sheet('游客榜'),
-        ('排名', '昵称', '真名', '票数', '礼物次数', '最近送礼时间', '消费等级', '标识'),
+        ('排名', '昵称', '抖音号', '真名', '票数', '礼物次数', '最近送礼时间', '消费等级', '标识'),
         [
             [
                 int(row.get('rank') or index),
                 str(row.get('display') or ''),
+                str(row.get('douyin_id') or ''),
                 str(row.get('real_name') or ''),
                 int(row.get('tickets') or 0),
                 int(row.get('gift_events') or 0),
@@ -3614,16 +3675,17 @@ def build_rank_export(room_id, scope, week_start=None):
             ]
             for index, row in enumerate(visitors, start=1)
         ],
-        (6, 26, 20, 10, 10, 20, 10, 34),
+        (6, 26, 16, 20, 10, 10, 20, 10, 34),
     )
 
     _fill_export_sheet(
         wb.create_sheet('主持榜'),
-        ('排名', '主持昵称', '真名', '票数', '礼物次数', '最近收礼时间', '大额明细', '标识'),
+        ('排名', '主持昵称', '抖音号', '真名', '票数', '礼物次数', '最近收礼时间', '大额明细', '标识'),
         [
             [
                 int(row.get('rank') or index),
                 str(row.get('display') or ''),
+                str(row.get('douyin_id') or ''),
                 str(row.get('real_name') or ''),
                 int(row.get('tickets') or 0),
                 int(row.get('gift_events') or 0),
@@ -3633,7 +3695,7 @@ def build_rank_export(room_id, scope, week_start=None):
             ]
             for index, row in enumerate(hosts, start=1)
         ],
-        (6, 26, 20, 10, 10, 20, 44, 34),
+        (6, 26, 16, 20, 10, 10, 20, 44, 34),
     )
 
     buf = BytesIO()
