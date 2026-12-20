@@ -783,3 +783,8 @@ html[data-theme="light"] .export-modal-box{background:#fff;color:#1f2430;border-
 html[data-theme="light"] .export-modal-hint{color:#5b6675}
 html[data-theme="light"] .export-modal-row input[type="date"]{background:#fff;border-color:rgba(100,116,139,.35)}
 html[data-theme="light"] .export-modal-actions button{background:#eff6fb;border-color:rgba(56,132,166,.35);color:#2b6d8a}
+
+/* 历史榜单查询：弹窗里的厅下拉 + 面板上的历史徽标 */
+.export-modal-row select{flex:1 1 100%;min-width:0;padding:8px 10px;border-radius:9px;border:1px solid rgba(148,163,184,.4);background:rgba(255,255,255,.08);color:inherit;font:inherit;font-size:13px}
+html[data-theme="light"] .export-modal-row select{background:#fff;border-color:rgba(100,116,139,.35)}
+.history-rank-badge{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;color:#9fd6ee}

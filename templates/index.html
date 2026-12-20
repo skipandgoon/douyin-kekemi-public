@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>克克咪</title>
-  <link rel="stylesheet" href="/static/style.css?v=42">
+  <link rel="stylesheet" href="/static/style.css?v=43">
   <script src="/static/anime.min.js"></script>
   <script>try{if(localStorage.getItem('kekemi_theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 </head>
@@ -66,6 +66,23 @@
         <button type="button" onclick="exportRanksRange()">📥 导出</button>
         <button type="button" onclick="closeRangeExportDialog()">取消</button>
         <span id="exportMsg" class="watch-msg"></span>
+      </div>
+    </div>
+  </div>
+  <div id="historyRankModal" class="export-modal" style="display:none" onclick="historyRankBackdrop(event)">
+    <div class="export-modal-box" role="dialog" aria-modal="true" aria-label="查询历史榜单">
+      <div class="export-modal-title">🕘 查历史榜单</div>
+      <div class="export-modal-hint">选一个厅和日期，看那天的游客日榜/主持日榜；没开播也能查，数据来自本工具监听期间的记录。</div>
+      <div class="export-modal-row">
+        <select id="historyHallSelect"></select>
+      </div>
+      <div class="export-modal-row">
+        <input type="date" id="historyDate">
+      </div>
+      <div class="export-modal-actions">
+        <button type="button" onclick="applyHistoryRank()">查询</button>
+        <button type="button" onclick="closeHistoryRankDialog()">取消</button>
+        <span id="historyRankMsg" class="watch-msg"></span>
       </div>
     </div>
   </div>
@@ -133,6 +150,6 @@ window.KEKEMI_AUTH = {{ {
   'username': current_user.username if current_user else ''
 }|tojson }};
 </script>
-<script src="/static/app.js?v=56"></script>
+<script src="/static/app.js?v=57"></script>
 </body>
 </html>

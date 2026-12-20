@@ -3614,6 +3614,73 @@ def spender_rank(room_id):
         return api_error(exc), 500
 
 
+@app.route('/api/history_halls')
+def history_halls():
+    """有历史数据的厅列表（没开播时查历史榜单用）。
+
+    按厅汇总 room_halls：每厅取最近有数据的那一场 room_id 和那一天。
+    只读、不写库；厅名未知的行不列（没名字没法在界面上选）。
+    带 ?date=YYYY-MM-DD 时额外给 day_room —— 那天该厅真有数据的场次，
+    前端「只看本场」用它，不然会拿最近一场（别的日期）去算，结果是空榜。
+    """
+    try:
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
+        conn.row_factory = sqlite3.Row
+        try:
+            rows = conn.execute('''
+                SELECT hall_name, COUNT(*) AS room_count, MAX(updated_at) AS last_at
+                FROM room_halls
+                WHERE COALESCE(hall_name, '') <> ''
+                GROUP BY hall_name
+                ORDER BY last_at DESC
+            ''').fetchall()
+            raw_date = str(request.args.get('date') or '').strip()
+            day_start = day_end = None
+            if raw_date:
+                try:
+                    day_start = _beijing_date_to_ts(raw_date)
+                    day_end = _beijing_date_to_ts(raw_date, end_of_day=True)
+                except ValueError:
+                    day_start = day_end = None
+            halls = []
+            for row in rows:
+                hall = str(row['hall_name'])
+                rooms = [str(r['room_id']) for r in conn.execute(
+                    'SELECT room_id FROM room_halls WHERE hall_name = ?'
+                    ' ORDER BY updated_at DESC', (hall,)).fetchall()]
+                last_ts, last_room = 0, (rooms[0] if rooms else '')
+                for rid in rooms:
+                    hit = conn.execute(
+                        'SELECT MAX(timestamp) AS t FROM interaction_log'
+                        ' WHERE room_id = ?', (rid,)).fetchone()
+                    if hit and hit['t'] and int(hit['t']) > last_ts:
+                        last_ts, last_room = int(hit['t']), rid
+                day_room = ''
+                if day_start is not None and rooms:
+                    ph = ','.join('?' * len(rooms))
+                    hit = conn.execute(
+                        'SELECT room_id, MAX(timestamp) AS t FROM interaction_log'
+                        ' WHERE room_id IN (%s) AND timestamp BETWEEN ? AND ?'
+                        ' GROUP BY room_id ORDER BY t DESC LIMIT 1' % ph,
+                        (*rooms, day_start, day_end)).fetchone()
+                    if hit and hit['room_id']:
+                        day_room = str(hit['room_id'])
+                halls.append({
+                    'hall_name': hall,
+                    'room_id': last_room,
+                    'room_count': len(rooms),
+                    'last_at': int(row['last_at'] or 0),
+                    'last_ts': last_ts,
+                    'last_day': _beijing_text(last_ts)[:10] if last_ts else '',
+                    'day_room': day_room,
+                })
+            return jsonify({'success': True, 'halls': halls, 'count': len(halls)})
+        finally:
+            conn.close()
+    except Exception as exc:
+        return api_error(exc), 500
+
+
 @app.route('/api/daily_rank/<room_id>')
 def daily_rank(room_id):
     """公开的北京时间当日游客榜与主持榜；带 date / start+end 时看指定日期或区间。"""

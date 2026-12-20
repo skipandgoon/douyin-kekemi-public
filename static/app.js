@@ -2011,6 +2011,10 @@ let dailyRankRange = {start: '', end: ''}
 // 日榜统计范围：hall = 按厅合并今日/该区间所有场次（默认）；room = 只看当前这一场
 // 选择存 localStorage（跟深浅色主题一样），刷新/换厅/重启都保持上次的选择
 const DAILY_SCOPE_KEY = 'kekemi_daily_scope'
+// 历史榜单查询：{room_id, hall_name}；null = 跟着当前监听的厅走。
+// 没开播（没有活跃厅）时也能靠它翻旧场次的榜。
+let historyRank = null
+let historyHalls = []
 let dailyRankScope = (() => {
   try {
     return localStorage.getItem(DAILY_SCOPE_KEY) === 'room' ? 'room' : 'hall'
@@ -2075,12 +2079,20 @@ function showingDailyFor(container, roomId) {
     container.querySelector('.daily-rank-summary') !== null
 }
 
+// 日榜当前看哪个 room：历史查询优先，否则跟当前监听的厅
+function dailyRoomId() {
+  if (historyRank) return historyRank.room_id
+  return analyticsRoomId()
+}
+
 function renderDailyRanks() {
   const container = document.getElementById('events')
-  const roomId = analyticsRoomId()
+  const roomId = dailyRoomId()
   if (!roomId) {
     analyticsLoadSeq++
-    container.innerHTML = '<div class="empty"><div class="icon">📊</div>请先监听并选择一个直播间</div>'
+    container.innerHTML = '<div class="empty"><div class="icon">🕘</div>现在没有开播的厅，可以查历史榜单' +
+      '<div style="margin-top:12px"><button class="rank-export-btn" type="button" ' +
+      'onclick="openHistoryRankDialog()">🕘 选择厅和日期</button></div></div>'
     container.dataset.dailyRoom = ''
     return
   }
@@ -2094,11 +2106,12 @@ function renderDailyRanks() {
   fetch('/api/daily_rank/' + encodeURIComponent(roomId) + dailyRankQuery())
     .then(r => r.json())
     .then(data => {
-      if (requestSeq !== analyticsLoadSeq || currentView !== 'daily' || analyticsRoomId() !== roomId) return
+      if (requestSeq !== analyticsLoadSeq || currentView !== 'daily' || dailyRoomId() !== roomId) return
       if (!data.success) throw new Error(data.error || '日榜加载失败')
       const visitors = data.visitors || []
       const hosts = data.hosts || []
-      const roomName = currentRooms[roomId]?.nickname || roomId
+      const roomName = historyRank ? historyRank.hall_name
+        : (currentRooms[roomId]?.nickname || roomId)
       const filtered = dailyRankIsFiltered()
       const singleDay = filtered && dailyRankRange.start === dailyRankRange.end
       const daySpan = filtered
@@ -2114,14 +2127,24 @@ function renderDailyRanks() {
           ? '北京时间今日 00:00 至现在'
           : (singleDay ? `北京时间 ${daySpan} 全天` : `北京时间 ${daySpan}（含首尾两天）`))
       const dayWord = !filtered ? '今天' : (singleDay ? daySpan : '区间内')
+      const histText = historyRank
+        ? (dailyRankRange.start === dailyRankRange.end
+          ? dailyRankRange.start
+          : `${dailyRankRange.start} ~ ${dailyRankRange.end}`)
+        : ''
       const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · ${titleTail}</b>` +
         `<strong>${windowText}</strong></div>` +
+        (historyRank
+          ? `<span class="history-rank-badge">🕘 历史查询：${escapeHtml(historyRank.hall_name)} · ${escapeHtml(histText)}` +
+            ` <button class="rank-export-btn" type="button" onclick="clearHistoryRank()">↩ 回当前</button></span>`
+          : '') +
         `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span>` +
         `<span class="daily-export-actions">` +
         `<button class="rank-export-btn" type="button" onclick="toggleDailyRankScope()">` +
         (dailyRankScope === 'hall' ? '📍 只看本场' : '🔗 合并今日') + `</button>` +
         `<button class="rank-export-btn" type="button" onclick="openDayPickerDialog()">📅 选日期</button>` +
-        (filtered ? `<button class="rank-export-btn" type="button" onclick="resetDailyRankRange()">↩ 回今天</button>` : '') +
+        `<button class="rank-export-btn" type="button" onclick="openHistoryRankDialog()">🕘 查历史</button>` +
+        (filtered && !historyRank ? `<button class="rank-export-btn" type="button" onclick="resetDailyRankRange()">↩ 回今天</button>` : '') +
         `<button class="rank-export-btn" type="button" onclick="openRangeExportDialog()">📥 导出区间</button>` +
         `<button class="rank-export-btn" type="button" onclick="exportRanks('daily')">📥 导出 Excel</button></span></div>` +
         `<div class="daily-rank-grid">` +
@@ -2140,7 +2163,7 @@ function renderDailyRanks() {
       container.scrollTop = Math.min(previousScrollTop, maxScrollTop)
     })
     .catch(error => {
-      if (requestSeq !== analyticsLoadSeq || currentView !== 'daily' || analyticsRoomId() !== roomId) return
+      if (requestSeq !== analyticsLoadSeq || currentView !== 'daily' || dailyRoomId() !== roomId) return
       // 已经在看日榜时保留画面：2 秒轮询下，瞬时失败若换成错误页同样是闪烁
       if (showingDailyFor(container, roomId)) {
         console.warn('[DAILY] refresh failed:', error)
@@ -2187,7 +2210,7 @@ function selectWeeklyPeriod(value) {
 
 // 榜单导出：同源 GET，浏览器自己下载（cookie 自动带上）
 function exportRanks(scope) {
-  const roomId = analyticsRoomId()
+  const roomId = scope === 'daily' ? dailyRoomId() : analyticsRoomId()
   if (!roomId) return
   let url = '/api/export/ranks/' + encodeURIComponent(roomId) + '?scope=' + encodeURIComponent(scope)
   if (scope === 'weekly' && weeklySelectedStart) {
@@ -2250,9 +2273,104 @@ function applyDayPicker() {
   const end = (document.getElementById('dayEnd') || {}).value || ''
   if (!start || !end) return dayPickerMsg('请先选开始和结束日期')
   if (start > end) return dayPickerMsg('结束日期不能早于开始日期')
+  closeDayPickerDialog()
+  if (historyRank) {
+    // 换日期相当于换了一场，本场 room 也要跟着那天走
+    resolveHistoryRoom(historyRank.hall_name, start, historyRank.room_id).then(roomId => {
+      historyRank = {room_id: roomId, hall_name: historyRank.hall_name}
+      dailyRankRange = {start: start, end: end}
+      lastDailyHtml = ''
+      renderDailyRanks()
+    })
+    return
+  }
   dailyRankRange = {start: start, end: end}
   lastDailyHtml = ''
-  closeDayPickerDialog()
+  renderDailyRanks()
+}
+
+// ===== 历史榜单查询（没开播时也能翻旧榜）=====
+function historyRankMsg(text) {
+  const el = document.getElementById('historyRankMsg')
+  if (el) el.textContent = text || ''
+}
+
+function openHistoryRankDialog() {
+  const modal = document.getElementById('historyRankModal')
+  if (!modal) return
+  historyRankMsg('')
+  modal.style.display = ''
+  const sel = document.getElementById('historyHallSelect')
+  historyRankMsg('正在加载厅列表…')
+  fetch('/api/history_halls')
+    .then(r => r.json())
+    .then(data => {
+      if (!data.success) throw new Error(data.error || '厅列表加载失败')
+      historyHalls = data.halls || []
+      if (!sel) return
+      if (!historyHalls.length) {
+        sel.innerHTML = '<option value="">还没有历史数据</option>'
+        historyRankMsg('库里还没有登记过任何厅')
+        return
+      }
+      sel.innerHTML = historyHalls.map((h, i) =>
+        `<option value="${i}">${escapeHtml(h.hall_name)}（${h.room_count} 场，最近 ${escapeHtml(h.last_day || '未知')}）</option>`
+      ).join('')
+      const pick = historyRank
+        ? historyHalls.findIndex(h => h.hall_name === historyRank.hall_name)
+        : 0
+      sel.value = String(pick >= 0 ? pick : 0)
+      const dateEl = document.getElementById('historyDate')
+      if (dateEl) {
+        dateEl.value = (historyRank && dailyRankRange.start)
+          || historyHalls[pick >= 0 ? pick : 0].last_day
+          || exportIsoDate(0)
+      }
+      historyRankMsg('')
+    })
+    .catch(error => historyRankMsg(error.message || '厅列表加载失败'))
+}
+
+function closeHistoryRankDialog() {
+  const modal = document.getElementById('historyRankModal')
+  if (modal) modal.style.display = 'none'
+}
+
+function historyRankBackdrop(event) {
+  if (event && event.target && event.target.id === 'historyRankModal') closeHistoryRankDialog()
+}
+
+// 问后端：这个厅在这一天是哪一场有数据（「只看本场」要用它；拿最近一场会算空榜）
+function resolveHistoryRoom(hallName, day, fallbackRoom) {
+  return fetch('/api/history_halls?date=' + encodeURIComponent(day))
+    .then(r => r.json())
+    .then(data => {
+      const hit = (data.halls || []).find(h => h.hall_name === hallName)
+      return (hit && (hit.day_room || hit.room_id)) || fallbackRoom
+    })
+    .catch(() => fallbackRoom)
+}
+
+function applyHistoryRank() {
+  const sel = document.getElementById('historyHallSelect')
+  const pick = sel ? Number(sel.value) : 0
+  const hall = historyHalls[pick]
+  const day = (document.getElementById('historyDate') || {}).value || ''
+  if (!hall) return historyRankMsg('请先选一个厅')
+  if (!day) return historyRankMsg('请先选日期')
+  closeHistoryRankDialog()
+  resolveHistoryRoom(hall.hall_name, day, hall.room_id).then(roomId => {
+    historyRank = {room_id: roomId, hall_name: hall.hall_name}
+    dailyRankRange = {start: day, end: day}
+    lastDailyHtml = ''
+    renderDailyRanks()
+  })
+}
+
+function clearHistoryRank() {
+  historyRank = null
+  dailyRankRange = {start: '', end: ''}
+  lastDailyHtml = ''
   renderDailyRanks()
 }
 
