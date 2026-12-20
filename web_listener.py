@@ -3630,6 +3630,9 @@ def daily_rank(room_id):
     raw_date = str(request.args.get('date') or '').strip()
     raw_start = str(request.args.get('start') or '').strip() or raw_date
     raw_end = str(request.args.get('end') or '').strip() or raw_date
+    # merge=0 → 只看本场（当前 room_id），默认按厅合并今日/该区间的所有场次
+    merge_hall = str(request.args.get('merge') or '').strip().lower() not in (
+        '0', 'false', 'no', 'off', 'room')
     win_start = win_end = None
     if raw_start or raw_end:
         if not (raw_start and raw_end):
@@ -3655,9 +3658,11 @@ def daily_rank(room_id):
         conn.row_factory = sqlite3.Row
         try:
             if win_start is not None:
-                result = query_range_boards(conn, room_id, win_start, win_end)
+                result = query_range_boards(
+                    conn, room_id, win_start, win_end, merge_hall=merge_hall)
             else:
-                result = query_daily_boards(conn, room_id, int(time.time()))
+                result = query_daily_boards(
+                    conn, room_id, int(time.time()), merge_hall=merge_hall)
         finally:
             conn.close()
         visitors = result['visitors']
@@ -3682,7 +3687,9 @@ def daily_rank(room_id):
         # 同一厅（同一主播）今天可能开了好几场，各是一个 room_id，榜是按厅
         # 合并算的；场次 >1 时把 room 列表写进 note 和响应，页面上能看见。
         merged_rooms = result.get('room_ids') or [str(room_id)]
-        if len(merged_rooms) > 1:
+        if not merge_hall:
+            note += ' 只看本场 {}（不合并其它场次）'.format(room_id)
+        elif len(merged_rooms) > 1:
             note += ' 已合并该厅 {} 个场次：{}'.format(
                 len(merged_rooms), '、'.join(merged_rooms))
         return {
@@ -3690,6 +3697,7 @@ def daily_rank(room_id):
             'room_id': str(room_id),
             'room_ids': merged_rooms,
             'hall_name': result.get('hall_name', ''),
+            'merge_hall': bool(merge_hall),
             'scope': scope_text,
             'start': raw_start,
             'end': raw_end,
@@ -3705,7 +3713,9 @@ def daily_rank(room_id):
         }, 200
     try:
         # limit / 日期区间决定发什么，都必须进缓存键，否则截断版会被当全量返回
-        return _cached_json(('daily', str(room_id), limit, raw_start, raw_end), build)
+        return _cached_json(
+            ('daily', str(room_id), limit, raw_start, raw_end, bool(merge_hall)),
+            build)
     except Exception as exc:
         return api_error(exc), 500
 
@@ -3751,7 +3761,7 @@ def _large_details_text(details):
 
 
 def build_rank_export(room_id, scope, week_start=None,
-                      range_start=None, range_end=None):
+                      range_start=None, range_end=None, merge_hall=True):
     """把榜单做成 xlsx。返回 (字节, 文件名)。
 
     昵称原样写入：抖音昵称里大量 Unicode 数学字母符号（𝑇、𝒞、ᴸᵘᵛ 等），
@@ -3778,13 +3788,13 @@ def build_rank_export(room_id, scope, week_start=None,
             if range_start is None or range_end is None:
                 raise ValueError('scope=range 需要 start 和 end（YYYY-MM-DD）')
             result = query_range_boards(
-                conn, room_id, range_start, range_end)
+                conn, room_id, range_start, range_end, merge_hall=merge_hall)
             visitors = result['visitors']
             hosts = result['hosts']
             scope_text = '区间榜（北京时间，含首尾两天）'
             label = '区间'
         else:
-            result = query_daily_boards(conn, room_id, now)
+            result = query_daily_boards(conn, room_id, now, merge_hall=merge_hall)
             visitors = result['visitors']
             hosts = result['hosts']
             scope_text = '日榜（北京时间当日）'
@@ -3793,6 +3803,8 @@ def build_rank_export(room_id, scope, week_start=None,
             _beijing_text(result.get('day_start') or result.get('period_start')),
             _beijing_text(result.get('day_end') or result.get('period_end')),
         )
+        rooms_text = '本场 {}'.format(room_id) if not merge_hall else (
+            '本厅全部场次（{} 场）'.format(len(result.get('room_ids') or [room_id])))
     finally:
         conn.close()
 
@@ -3809,6 +3821,7 @@ def build_rank_export(room_id, scope, week_start=None,
         [
             ('直播间', room_name),
             ('榜单', scope_text),
+            ('统计范围', rooms_text),
             ('统计区间', range_text),
             ('导出时间', _beijing_text(now)),
             ('票数口径', '仅统计本工具监听期间捕获且票数可核算的礼物，票数 = 礼物单价 × 数量'),
@@ -3911,9 +3924,12 @@ def export_ranks(room_id):
             return jsonify({'success': False, 'error': '结束日期不能早于开始日期'}), 400
         if range_end - range_start > 366 * 86400:
             return jsonify({'success': False, 'error': '导出区间不要超过 1 年'}), 400
+    merge_hall = str(request.args.get('merge') or '').strip().lower() not in (
+        '0', 'false', 'no', 'off', 'room')
     try:
         payload, filename, quoted = build_rank_export(
-            room_id, scope, week_start, range_start, range_end)
+            room_id, scope, week_start, range_start, range_end,
+            merge_hall=merge_hall)
     except LookupError as exc:
         return business_error(exc, 404)
     except Exception as exc:

@@ -2008,6 +2008,8 @@ function analyticsRoomId() {
 let dailyRankShowAll = false
 // 日榜看哪段时间：两个都空 = 今天实时；相等 = 某一天；不同 = 区间（北京时间，含首尾）
 let dailyRankRange = {start: '', end: ''}
+// 日榜统计范围：hall = 按厅合并今日/该区间所有场次（默认）；room = 只看当前这一场
+let dailyRankScope = 'hall'
 
 function setDailyRankShowAll(value) {
   dailyRankShowAll = !!value
@@ -2096,15 +2098,22 @@ function renderDailyRanks() {
       const daySpan = filtered
         ? (singleDay ? dailyRankRange.start : `${dailyRankRange.start.slice(5)} ~ ${dailyRankRange.end.slice(5)}`)
         : ''
-      const titleTail = !filtered ? '今日日榜' : (singleDay ? `日榜 ${daySpan}` : `区间榜 ${daySpan}`)
-      const windowText = !filtered
-        ? '北京时间今日 00:00 至现在'
-        : (singleDay ? `北京时间 ${daySpan} 全天` : `北京时间 ${daySpan}（含首尾两天）`)
+      const roomScope = dailyRankScope === 'room'
+      const titleTail = !filtered
+        ? (roomScope ? '本场日榜' : '今日日榜')
+        : (singleDay ? `日榜 ${daySpan}` : `区间榜 ${daySpan}`) + (roomScope ? '（本场）' : '')
+      const windowText = roomScope
+        ? '只看当前这一场，不含今日其它场次'
+        : (!filtered
+          ? '北京时间今日 00:00 至现在'
+          : (singleDay ? `北京时间 ${daySpan} 全天` : `北京时间 ${daySpan}（含首尾两天）`))
       const dayWord = !filtered ? '今天' : (singleDay ? daySpan : '区间内')
       const html = `<div class="daily-rank-summary"><div><b>📊 ${escapeHtml(roomName)} · ${titleTail}</b>` +
         `<strong>${windowText}</strong></div>` +
         `<span>${escapeHtml(data.note || '仅统计今天监听期间票数可核算的礼物；页面实时更新。')}</span>` +
         `<span class="daily-export-actions">` +
+        `<button class="rank-export-btn" type="button" onclick="toggleDailyRankScope()">` +
+        (dailyRankScope === 'hall' ? '📍 只看本场' : '🔗 合并今日') + `</button>` +
         `<button class="rank-export-btn" type="button" onclick="openDayPickerDialog()">📅 选日期</button>` +
         (filtered ? `<button class="rank-export-btn" type="button" onclick="resetDailyRankRange()">↩ 回今天</button>` : '') +
         `<button class="rank-export-btn" type="button" onclick="openRangeExportDialog()">📥 导出区间</button>` +
@@ -2184,6 +2193,8 @@ function exportRanks(scope) {
       '?scope=range&start=' + encodeURIComponent(dailyRankRange.start) +
       '&end=' + encodeURIComponent(dailyRankRange.end)
   }
+  // 「只看本场」时导出的也只含当前场次
+  if (scope === 'daily' && dailyRankScope === 'room') url += '&merge=0'
   window.location.href = url
 }
 
@@ -2195,6 +2206,7 @@ function dailyRankIsFiltered() {
 function dailyRankQuery() {
   const parts = []
   if (dailyRankShowAll) parts.push('limit=0')
+  if (dailyRankScope === 'room') parts.push('merge=0')
   if (dailyRankIsFiltered()) {
     parts.push('start=' + encodeURIComponent(dailyRankRange.start))
     parts.push('end=' + encodeURIComponent(dailyRankRange.end))
@@ -2235,6 +2247,12 @@ function applyDayPicker() {
   dailyRankRange = {start: start, end: end}
   lastDailyHtml = ''
   closeDayPickerDialog()
+  renderDailyRanks()
+}
+
+function toggleDailyRankScope() {
+  dailyRankScope = dailyRankScope === 'hall' ? 'room' : 'hall'
+  lastDailyHtml = ''
   renderDailyRanks()
 }
 

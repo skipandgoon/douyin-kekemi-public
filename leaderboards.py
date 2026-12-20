@@ -497,12 +497,12 @@ def _rooms_with_gifts(conn, rooms, start, cutoff):
     return hit
 
 
-def query_daily_boards(conn, room_id, now):
+def query_daily_boards(conn, room_id, now, merge_hall=True):
     """今日日榜。同一厅（同一主播）今天的所有场次一起算，不只看当前 room。"""
     init_leaderboard_schema(conn)
     day_start, day_end = beijing_day_bounds(now)
     cutoff = min(int(now), day_end - 1)
-    rooms = hall_room_ids(conn, room_id)
+    rooms = hall_room_ids(conn, room_id) if merge_hall else [str(room_id)]
     visitors, hosts = _boards_between(conn, rooms, day_start, cutoff)
     return {
         'day_start': day_start,
@@ -517,7 +517,7 @@ def query_daily_boards(conn, room_id, now):
     }
 
 
-def query_range_boards(conn, room_id, start, end):
+def query_range_boards(conn, room_id, start, end, merge_hall=True):
     """跨天区间榜：统计 [start, end]（秒级时间戳，含两端）内的礼物。
 
     与日榜同一套口径（同样合并同一厅的多场次），只是时间窗由调用方给——
@@ -528,7 +528,7 @@ def query_range_boards(conn, room_id, start, end):
     end = int(end)
     if end < start:
         raise ValueError('end 不能早于 start')
-    rooms = hall_room_ids(conn, room_id)
+    rooms = hall_room_ids(conn, room_id) if merge_hall else [str(room_id)]
     visitors, hosts = _boards_between(conn, rooms, start, end)
     return {
         'day_start': start,
