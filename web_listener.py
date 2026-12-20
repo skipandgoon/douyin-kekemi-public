@@ -258,7 +258,7 @@ def _ensure_column(conn, table_name, column_name, definition):
         )
 
 def _init_db():
-    conn = sqlite3.connect(_DB_PATH)
+    conn = sqlite3.connect(_DB_PATH, timeout=15)
     # WAL 模式：多人同时读 + 后台监听持续写，默认回滚日志会读写互锁。
     # WAL 让读写并行，是持久设置，写进数据库文件本身。
     conn.execute('PRAGMA journal_mode=WAL')
@@ -391,7 +391,7 @@ def _cleanup_expired_data(now=None, force=False):
     if not force and now - _last_cleanup_time < 3600:
         return {'interactions': 0, 'regular_profiles': 0, 'skipped': True}
     cutoff = now - 7 * 86400
-    conn = sqlite3.connect(_DB_PATH)
+    conn = sqlite3.connect(_DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         lock_completed_weeks(conn, now)
@@ -658,9 +658,41 @@ _cleanup_expired_data(force=True)
 # 注意：start_auto_watch_thread() 会立即 tick 一次，用到 listeners 等
 # 后面才定义的全局，因此启动调用放在模块末尾，不能在这里调。
 
+def _db_retry(fn, attempts=4, base_delay=0.5):
+    """写库重试：只对 locked/busy 重试，其余异常立刻抛出。
+
+    多线程（3 个厅 × 礼物/进场/聊天 + 榜单查询）同时写一个 sqlite 文件，
+    busy_timeout 等满 5s 仍拿不到锁就会丢记录 —— 2026-12-20 实测一天丢了
+    54 条送礼记录，所以热路径一律走这里重试，别直接 print 了当没事。
+    """
+    last = None
+    for i in range(attempts):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            last = e
+            msg = str(e).lower()
+            if 'locked' not in msg and 'busy' not in msg:
+                raise
+            time.sleep(base_delay * (i + 1))
+    raise last
+
+
 def _save_mystery_record(room_id, sec_uid, display, real_name, extra, event_type,
                          timestamp=None, is_regular=0, room_nickname=None,
                          is_private=False, count_event=True):
+    """_save_mystery_record_once 的重试外壳（内部是读-改-写，只能整段重做）。"""
+    args = (room_id, sec_uid, display, real_name, extra, event_type, timestamp,
+            is_regular, room_nickname, is_private, count_event)
+    try:
+        _db_retry(lambda: _save_mystery_record_once(*args))
+    except Exception as e:
+        print(f"[ERROR] _save_mystery_record 失败: {e}", flush=True)
+
+
+def _save_mystery_record_once(room_id, sec_uid, display, real_name, extra, event_type,
+                              timestamp=None, is_regular=0, room_nickname=None,
+                              is_private=False, count_event=True):
     """保存或更新记录。无 sec_uid 的匿名用户不存储"""
     if not sec_uid:
         return
@@ -675,7 +707,7 @@ def _save_mystery_record(room_id, sec_uid, display, real_name, extra, event_type
         extra = dict(extra or {})
         if room_nickname:
             extra['room_nickname'] = room_nickname
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
 
         if sec_uid:
             # 收集同一 sec_uid 所有旧记录的累积数据
@@ -758,8 +790,14 @@ def _save_mystery_record(room_id, sec_uid, display, real_name, extra, event_type
             ''', (sec_uid or '', display or '', timestamp, timestamp, timestamp))
         conn.commit()
         conn.close()
-    except Exception as e:
-        print(f"[ERROR] _save_mystery_record 失败: {e}", flush=True)
+    except Exception:
+        # 抛给外层 _db_retry 重试；重试前必须关掉连接（回滚并释放写锁），
+        # 否则那几次重试会撞在自己没释放的锁上。
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
 
 # ===== 消费等级（最近观察值）=====
 # 等级只在直播事件里出现一瞬，不落库则历史公屏、周榜、在线名单都补不上。
@@ -780,17 +818,22 @@ def record_user_level(sec_uid, consume_level):
         return
     if _user_level_written.get(sec_uid) == level:
         return
+    def _write():
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
+        try:
+            conn.execute(
+                'INSERT INTO user_levels (user_key, consume_level, updated_at) '
+                'VALUES (?, ?, ?) '
+                'ON CONFLICT(user_key) DO UPDATE SET '
+                'consume_level = excluded.consume_level, updated_at = excluded.updated_at',
+                (str(sec_uid), level, int(time.time())),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     try:
-        conn = sqlite3.connect(_DB_PATH)
-        conn.execute(
-            'INSERT INTO user_levels (user_key, consume_level, updated_at) '
-            'VALUES (?, ?, ?) '
-            'ON CONFLICT(user_key) DO UPDATE SET '
-            'consume_level = excluded.consume_level, updated_at = excluded.updated_at',
-            (str(sec_uid), level, int(time.time())),
-        )
-        conn.commit()
-        conn.close()
+        _db_retry(_write)
         _user_level_written[str(sec_uid)] = level
     except Exception as e:
         print(f'[LEVEL] 写入失败: {e}', flush=True)
@@ -813,7 +856,7 @@ def attach_consume_levels(rows, key_field):
     if merged_ids:
         conn = None
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             members = _merged_identity_members(conn, merged_ids)
             values = sorted({v for vs in members.values() for v in vs})
             by_value = {}
@@ -841,7 +884,7 @@ def attach_consume_levels(rows, key_field):
     if keys:
         conn = None
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             ordered = sorted(keys)
             for start in range(0, len(ordered), _SQL_VARS_PER_QUERY):
                 chunk = ordered[start:start + _SQL_VARS_PER_QUERY]
@@ -929,7 +972,7 @@ def attach_real_names(rows, key_field):
     if merged_ids:
         conn = None
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             placeholders = ','.join('?' * len(merged_ids))
             ordered = sorted(merged_ids)
             for row in conn.execute(
@@ -945,7 +988,7 @@ def attach_real_names(rows, key_field):
     if keys:
         conn = None
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             placeholders = ','.join('?' * len(keys))
             ordered = sorted(keys)
             # 永久身份库优先级更低：先铺它，再让神秘人档案覆盖（后者更贴近本次马甲）。
@@ -996,7 +1039,7 @@ def attach_douyin_ids(rows, key_field):
     found = {}
     conn = None
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         if merged_ids:
             placeholders = ','.join('?' * len(merged_ids))
             for row in conn.execute(
@@ -1082,9 +1125,7 @@ def _save_interaction(room_id, sec_uid, display, i_type, content='', gift_count=
     # 调用方没给键就在这里补，键的算法见 chat_event_key。
     if i_type == 'chat' and not event_key:
         event_key = chat_event_key(display, timestamp, content)
-    try:
-        conn = sqlite3.connect(_DB_PATH)
-        conn.execute('''
+    _sql = '''
             INSERT INTO interaction_log (
                 room_id, sec_uid, display, type, content, gift_count, timestamp,
                 gift_id, gift_quantity, unit_diamonds, total_diamonds,
@@ -1111,16 +1152,26 @@ def _save_interaction(room_id, sec_uid, display, i_type, content='', gift_count=
                 ticket_count = excluded.ticket_count,
                 ticket_source = excluded.ticket_source,
                 room_ticket_total = excluded.room_ticket_total
-        ''', (
-            room_id, sec_uid or '', display, i_type, content, gift_count, timestamp,
-            str(gift_id or ''), gift_quantity, unit_diamonds, total_diamonds,
-            int(bool(price_known)), int(bool(quantity_verified)),
-            recipient_key or '', recipient_name or '', event_key or '',
-            price_source or '', ticket_count, ticket_source or 'unknown',
-            room_ticket_total,
-        ))
-        conn.commit()
-        conn.close()
+    '''
+    _args = (
+        room_id, sec_uid or '', display, i_type, content, gift_count, timestamp,
+        str(gift_id or ''), gift_quantity, unit_diamonds, total_diamonds,
+        int(bool(price_known)), int(bool(quantity_verified)),
+        recipient_key or '', recipient_name or '', event_key or '',
+        price_source or '', ticket_count, ticket_source or 'unknown',
+        room_ticket_total,
+    )
+
+    def _write():
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
+        try:
+            conn.execute(_sql, _args)
+            conn.commit()
+        finally:
+            conn.close()
+
+    try:
+        _db_retry(_write)
         _cleanup_expired_data()
     except Exception as e:
         print(f"[DB] interaction save error: {e}", flush=True)
@@ -1149,7 +1200,7 @@ def _identity_match(user, extra=None, display='', room_id=''):
         if not identity_registry.extract_identifiers(source):
             # 全是占位 UID 的真匿名用户，连数据库都不用开。
             return None
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         try:
             matched = identity_registry.match_user(conn, source)
             if matched:
@@ -1176,7 +1227,7 @@ def _identity_write(register, user, extra, display, real_name, douyin_id,
     if douyin_id in ('?', '0', '111111'):
         douyin_id = ''
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         try:
             return register(
                 conn, source, room_id=room_id, display=display,
@@ -1220,7 +1271,7 @@ def _feed_matched_identities(sec_uids):
     if not values:
         return matches
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         try:
             for value in values:
                 # interaction_log 的 sec_uid 列可能存 sec_uid，也可能存 webcast_uid。
@@ -1239,7 +1290,7 @@ def _feed_matched_identities(sec_uids):
 def _identity_match_roster(records, room_id):
     """当前在线名单的批量精确匹配；同一别名当天同厅只维护一行别名历史。"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         try:
             def matcher(record):
                 matched = identity_registry.match_user(conn, record)
@@ -1262,7 +1313,7 @@ def _identity_match_roster(records, room_id):
 def _load_room_history(room_id):
     """加载某个直播间所有历史记录（仅神秘人）"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
 
         # 查询该房间出现过的所有神秘人（seen_room_ids 包含 room_id）
@@ -1335,7 +1386,7 @@ def _load_history_by_nickname(nickname):
     """按直播间昵称查跨房间历史记录"""
     try:
         clean_name = nickname.replace(' ', '').lower()
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         cur = conn.execute('SELECT * FROM mystery_records WHERE is_regular = 0')
         all_rows = [dict(r) for r in cur.fetchall()]
@@ -1680,10 +1731,13 @@ class RoomListener:
         # 登记本场 room_id 属于哪个厅：room_id 每场直播都变，周榜要靠厅名把
         # 一周内的多场串起来，否则「周榜」只覆盖当前这一场（= 当天）。
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             try:
                 init_leaderboard_schema(conn)
-                record_room_hall(conn, self.room_id, self.nickname, int(time.time()))
+                record_room_hall(
+                    conn, self.room_id, self.nickname, int(time.time()),
+                    anchor_sec_uid=self.sec_uid,
+                )
             finally:
                 conn.close()
         except Exception as exc:
@@ -1847,7 +1901,7 @@ class RoomListener:
             else:
                 pending.append(sec)
         if pending:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             try:
                 marks = ','.join('?' * len(pending))
                 rows = conn.execute(
@@ -2210,7 +2264,7 @@ class RoomListener:
                 self._gift_catalog = catalog
                 self._gift_catalog_loaded_at = now
                 try:
-                    conn = sqlite3.connect(_DB_PATH)
+                    conn = sqlite3.connect(_DB_PATH, timeout=15)
                     conn.row_factory = sqlite3.Row
                     try:
                         recalculated = sync_douyin_prices(
@@ -2371,7 +2425,7 @@ class RoomListener:
             or (price.unit_diamonds if price else None)
         )
         try:
-            conn = sqlite3.connect(_DB_PATH)
+            conn = sqlite3.connect(_DB_PATH, timeout=15)
             conn.row_factory = sqlite3.Row
             try:
                 observe_gift(
@@ -2517,31 +2571,51 @@ class RoomListener:
                 print(f"[匿名检测] {self.room_id} 失败: {e}", flush=True)
 
         reconnect_attempts = 0
-        max_reconnects = 5
+        max_reconnects = 30
+        # 断点续推：每收到一帧就记下它的 cursor/internalExt，重连时原样带回去，
+        # 服务器会把断线期间漏掉的推送补上。不带断点就只能从「现在」重新接，
+        # 断线那几秒到几十秒的礼物永远补不回来（2026-12-20 实测一个下午漏 72 分钟）。
+        self._resume_cursor = ''
+        self._resume_ext = ''
+        self._conn_frames = 0
         while self.running and reconnect_attempts < max_reconnects:
             try:
                 user_unique_id = cu.dy_live_auth.cookie.get('uid', '1000000000000000023')
                 auth = cu.dy_live_auth
 
-                # ====== 先调 get_webcast_detail 拿真实 cursor + internalExt ======
-                try:
-                    _ws_init = DouyinAPI.get_webcast_detail(
-                        auth, str(user_unique_id), self.room_id,
-                        f"https://live.douyin.com/{self.room_id}"
+                _used_resume = False
+                _cursor = ''
+                _internal_ext = ''
+                if self._resume_cursor and self._resume_ext:
+                    # 有断点就直接用，省掉 get_webcast_detail 那一轮 HTTP（也得几秒）
+                    _cursor = self._resume_cursor
+                    _internal_ext = self._resume_ext
+                    _used_resume = True
+                    print(
+                        f"[监听] 房间 {self.room_id} 断点续推 cursor={_cursor}",
+                        flush=True,
                     )
-                    _init_frame = Live_pb2.LiveResponse()
-                    _init_frame.ParseFromString(_ws_init)
-                    _cursor = str(_init_frame.cursor)
-                    _internal_ext = _init_frame.internalExt
-                    for _item in _init_frame.messagesList:
-                        if _item.method == 'WebcastLinkmicPlaymodeMessage':
-                            self._update_linkmic_users(_item.payload)
-                        elif _item.method == 'WebcastRoomDataSyncMessage':
-                            self._update_room_data_sync(_item.payload)
-                except Exception as e:
-                    print(f"[WARN] get_webcast_detail failed: {e}, using defaults")
-                    _cursor = '-1'
-                    _internal_ext = ''
+
+                # ====== 首次连接 / 断点失效兜底：调 get_webcast_detail 拿真实 cursor ======
+                if not _used_resume:
+                    try:
+                        _ws_init = DouyinAPI.get_webcast_detail(
+                            auth, str(user_unique_id), self.room_id,
+                            f"https://live.douyin.com/{self.room_id}"
+                        )
+                        _init_frame = Live_pb2.LiveResponse()
+                        _init_frame.ParseFromString(_ws_init)
+                        _cursor = str(_init_frame.cursor)
+                        _internal_ext = _init_frame.internalExt
+                        for _item in _init_frame.messagesList:
+                            if _item.method == 'WebcastLinkmicPlaymodeMessage':
+                                self._update_linkmic_users(_item.payload)
+                            elif _item.method == 'WebcastRoomDataSyncMessage':
+                                self._update_room_data_sync(_item.payload)
+                    except Exception as e:
+                        print(f"[WARN] get_webcast_detail failed: {e}, using defaults")
+                        _cursor = '-1'
+                        _internal_ext = ''
 
                 self._start_online_polling()
                 self._start_mic_state_refresh()
@@ -2577,6 +2651,17 @@ class RoomListener:
                         origin_bytes = gzip.decompress(frame.payload)
                         response = Live_pb2.LiveResponse()
                         response.ParseFromString(origin_bytes)
+
+                        # 记断点：这一帧的 cursor/internalExt 就是「下一帧该从哪接」，
+                        # 断线重连时原样带回，抖音会把断线期间的消息补推回来。
+                        try:
+                            if response.cursor:
+                                self._resume_cursor = str(response.cursor)
+                            if response.internalExt:
+                                self._resume_ext = response.internalExt
+                            self._conn_frames += 1
+                        except Exception:
+                            pass
 
                         if response.needAck:
                             s = Live_pb2.PushFrame()
@@ -2616,6 +2701,7 @@ class RoomListener:
                     except: pass
 
                 def on_open(ws):
+                    nonlocal reconnect_attempts
                     reconnect_attempts = 0  # 连接成功，重置重试计数
                     self.send_event('connected', {'room_id': self.room_id, 'nickname': self.nickname})
                     def ping():
@@ -2653,6 +2739,7 @@ class RoomListener:
                     )
                     self.send_event('error', {'error': '直播间连接异常'})
 
+                self._conn_frames = 0  # 本次连接收到几帧：0 = 没连上或断点失效
                 self.ws = WebSocketApp(url=wss_url,
                     header={'Pragma':'no-cache','Accept-Language':'zh-CN,zh;q=0.9',
                             'User-Agent':HeaderBuilder.ua,
@@ -2674,11 +2761,25 @@ class RoomListener:
                         pass
 
                     reconnect_attempts += 1
-                    time.sleep(5)
+                    # 收过帧说明是「用着用着断的」→ 断点在手上，1 秒就重连并续推；
+                    # 一帧都没收到说明断点失效或压根没连上 → 退避，最多等 10 秒。
+                    if self._conn_frames > 0:
+                        _wait = 1
+                    else:
+                        _wait = min(10, 1 + reconnect_attempts)
+                        if _used_resume:
+                            # 断点续推没起来（cursor 多半过期），下次改拿新的 detail
+                            self._resume_cursor = ''
+                            self._resume_ext = ''
+                            print(
+                                f"[监听] 房间 {self.room_id} 断点续推没响应，改用新 cursor 重连",
+                                flush=True,
+                            )
+                    time.sleep(_wait)
             except Exception as e:
                 if self.running:
                     self.send_event('error', {'error': f'连接异常: {str(e)}'})
-                    time.sleep(5)
+                    time.sleep(min(10, 1 + reconnect_attempts))
 
 # ========== Flask 路由 ==========
 
@@ -2747,7 +2848,7 @@ def start_room_listener(room_id, nickname='', sec_uid='', douyin_id='',
 
     # 从数据库加载该房间之前抓到的神秘人资料卡；不伪造实时进场事件。
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         cur = conn.execute('''
             SELECT * FROM mystery_records
@@ -2925,7 +3026,7 @@ def _online_audience_payload(room_id):
     listener = listeners.get(str(room_id))
     if not listener or not listener.running:
         return {'success': False, 'error': '未找到该直播间监听器'}, 404
-    conn = sqlite3.connect(_DB_PATH)
+    conn = sqlite3.connect(_DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         now = int(time.time())
@@ -2995,7 +3096,7 @@ def real_names():
 def history_rooms():
     """返回有历史记录的直播间列表"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         cur = conn.execute('''
             SELECT last_room_id, seen_room_ids, last_seen, extra
             FROM mystery_records WHERE is_regular = 0
@@ -3029,7 +3130,7 @@ def history_rooms():
             else:
                 r['short_id'] = r['room_id'][:8]
         # 从数据库恢复房间昵称
-        conn2 = sqlite3.connect(_DB_PATH)
+        conn2 = sqlite3.connect(_DB_PATH, timeout=15)
         for r in rooms:
             cur2 = conn2.execute(
                 "SELECT extra FROM mystery_records WHERE seen_room_ids LIKE ? AND extra LIKE '%room_nickname%' LIMIT 1",
@@ -3059,7 +3160,7 @@ def search_history_save():
         room_id = (data.get('room_id') or '').strip()
         if not input_text:
             return jsonify({'success': False, 'error': 'input is required'})
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.execute(
             'INSERT OR REPLACE INTO room_search_history (input_text, nickname, room_id, created_at) VALUES (?, ?, ?, ?)',
             (input_text, nickname, room_id, int(time.time()))
@@ -3074,7 +3175,7 @@ def search_history_save():
 def search_history_list():
     """返回最近 20 条搜索历史"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         cur = conn.execute(
             'SELECT input_text, nickname, room_id, created_at FROM room_search_history ORDER BY created_at DESC LIMIT 20'
         )
@@ -3093,7 +3194,7 @@ def search_history_delete():
         input_text = (data.get('input') or '').strip()
         if not input_text:
             return jsonify({'success': False, 'error': 'input is required'})
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.execute('DELETE FROM room_search_history WHERE input_text = ?', (input_text,))
         conn.commit()
         conn.close()
@@ -3248,7 +3349,7 @@ def history_by_nickname():
 def history_all_all():
     """返回所有直播间的历史神秘人记录，不分房间"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
 
         cur = conn.execute('''
@@ -3352,7 +3453,7 @@ def all_records(room_id):
         return denied
     hours = request.args.get('hours', default=0, type=int)
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
 
         # 查全表，Python 侧按 seen_room_ids 过滤 + 时间过滤
@@ -3467,7 +3568,7 @@ def all_records(room_id):
 def get_interactions(room_id, sec_uid):
     """获取某个用户在某直播间的互动记录"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         cur = conn.execute('''
             SELECT type, content, gift_count, timestamp,
@@ -3492,7 +3593,7 @@ def spender_rank(room_id):
     if denied:
         return denied
     def build():
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             records = query_spender_rank(conn, room_id, int(time.time()))
@@ -3550,7 +3651,7 @@ def daily_rank(room_id):
             return jsonify({'success': False, 'error': '查看区间不要超过 1 年'}), 400
 
     def build():
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             if win_start is not None:
@@ -3578,9 +3679,17 @@ def daily_rank(room_id):
             scope_text = 'beijing_range'
             note = '仅统计本工具在 {} ~ {} 监听期间捕获且票数可核算的礼物。'.format(
                 raw_start, raw_end)
+        # 同一厅（同一主播）今天可能开了好几场，各是一个 room_id，榜是按厅
+        # 合并算的；场次 >1 时把 room 列表写进 note 和响应，页面上能看见。
+        merged_rooms = result.get('room_ids') or [str(room_id)]
+        if len(merged_rooms) > 1:
+            note += ' 已合并该厅 {} 个场次：{}'.format(
+                len(merged_rooms), '、'.join(merged_rooms))
         return {
             'success': True,
             'room_id': str(room_id),
+            'room_ids': merged_rooms,
+            'hall_name': result.get('hall_name', ''),
             'scope': scope_text,
             'start': raw_start,
             'end': raw_end,
@@ -3654,7 +3763,7 @@ def build_rank_export(room_id, scope, week_start=None,
     from urllib.parse import quote
 
     now = int(time.time())
-    conn = sqlite3.connect(_DB_PATH)
+    conn = sqlite3.connect(_DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
     try:
         room_name = resolve_hall_name(conn, room_id) or str(room_id)
@@ -3824,7 +3933,7 @@ def export_ranks(room_id):
 def admin_gift_assignments(room_id):
     """本地管理员查看单厅最近七天可修正的礼物。"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             records = list_adjustable_gifts(
@@ -3847,7 +3956,7 @@ def admin_update_gift_assignment(interaction_id):
     """保存主持归属修正；不覆盖原始礼物接收人。"""
     data = request.get_json(silent=True) or {}
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             adjustment = set_recipient_adjustment(
@@ -3877,7 +3986,7 @@ def admin_weekly_rank_periods(room_id):
     if denied:
         return denied
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             lock_completed_weeks(conn, int(time.time()))
@@ -4058,7 +4167,7 @@ def admin_weekly_rank(room_id):
         week_start = None
         if raw_week_start not in (None, ''):
             week_start = int(raw_week_start)
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             result = query_weekly_board(
@@ -4108,7 +4217,7 @@ def host_gifts(room_id):
     if denied:
         return denied
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             result = query_host_gifts(conn, room_id, int(time.time()))
@@ -4131,7 +4240,7 @@ def host_gifts(room_id):
 def admin_gifts():
     """本地管理员查看全局礼物库；后续接账号权限时复用同一接口。"""
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             records = list_gifts(conn)
@@ -4157,7 +4266,7 @@ def admin_update_gift(gift_id):
     """保存一份全局管理员价格，并重算最近七天可信数量记录。"""
     data = request.get_json(silent=True) or {}
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             existing = conn.execute(
@@ -4203,7 +4312,7 @@ def admin_update_gift_name_price():
     """
     data = request.get_json(silent=True) or {}
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             result = set_name_price(
@@ -4227,7 +4336,7 @@ def admin_update_gift_name_price():
 @app.route('/api/admin/gifts/<gift_id>/history')
 def admin_gift_history(gift_id):
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
             records = list_price_history(conn, str(gift_id))
@@ -4255,7 +4364,7 @@ def _build_feed_events(room_id, limit=200, since=0):
     events = []
     since = max(0, int(since or 0))
     try:
-        conn = sqlite3.connect(_DB_PATH)
+        conn = sqlite3.connect(_DB_PATH, timeout=15)
         conn.row_factory = sqlite3.Row
 
         # 1. 从 interaction_log 取 chat + gift 事件

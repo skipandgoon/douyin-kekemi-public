@@ -44,23 +44,28 @@ def _table_columns(conn, table_name):
     }
 
 
-def record_room_hall(conn, room_id, hall_name, now):
-    """登记 room_id 属于哪个厅；监听启动时调用，是最权威的来源。"""
+def record_room_hall(conn, room_id, hall_name, now, anchor_sec_uid=''):
+    """登记 room_id 属于哪个厅、主播是谁；监听启动时调用，是最权威的来源。"""
     room_id = str(room_id or '').strip()
     if not room_id:
         return
     hall_name = str(hall_name or '').strip()
+    anchor_sec_uid = str(anchor_sec_uid or '').strip()
     with conn:
         conn.execute('''
-            INSERT INTO room_halls (room_id, hall_name, updated_at)
-            VALUES (?, ?, ?)
+            INSERT INTO room_halls (room_id, hall_name, anchor_sec_uid, updated_at)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(room_id) DO UPDATE SET
                 hall_name = CASE
                     WHEN excluded.hall_name <> '' THEN excluded.hall_name
                     ELSE room_halls.hall_name
                 END,
+                anchor_sec_uid = CASE
+                    WHEN excluded.anchor_sec_uid <> '' THEN excluded.anchor_sec_uid
+                    ELSE room_halls.anchor_sec_uid
+                END,
                 updated_at = excluded.updated_at
-        ''', (room_id, hall_name, int(now)))
+        ''', (room_id, hall_name, anchor_sec_uid, int(now)))
 
 
 def resolve_hall_name(conn, room_id):
@@ -185,9 +190,16 @@ def init_leaderboard_schema(conn):
         CREATE TABLE IF NOT EXISTS room_halls (
             room_id TEXT PRIMARY KEY,
             hall_name TEXT NOT NULL DEFAULT '',
+            anchor_sec_uid TEXT NOT NULL DEFAULT '',
             updated_at INTEGER NOT NULL DEFAULT 0
         )
     ''')
+    if 'anchor_sec_uid' not in _table_columns(conn, 'room_halls'):
+        # 主播本人的 sec_uid：主持榜要把「room:xxx 兜底键」和「主播 sec_uid 键」
+        # 认成同一个人，否则合并场次后同一个主播会变成好几行。
+        conn.execute(
+            "ALTER TABLE room_halls ADD COLUMN anchor_sec_uid TEXT NOT NULL DEFAULT ''"
+        )
     conn.execute('''
         CREATE INDEX IF NOT EXISTS idx_room_halls_name
         ON room_halls(hall_name)
@@ -340,9 +352,76 @@ def _rank_rows(rows, key_name):
     return records
 
 
+def _anchor_host_keys(conn, room_ids):
+    """返回 (厅名, 主播 sec_uid 集合) —— 主持榜归一要用的两类信息。"""
+    hall_name = ''
+    anchors = set()
+    for r in room_ids:
+        row = conn.execute(
+            'SELECT hall_name, anchor_sec_uid FROM room_halls WHERE room_id = ?',
+            (str(r),),
+        ).fetchone()
+        if not row:
+            continue
+        name = str(row[0] or '').strip()
+        sec = str(row[1] or '').strip()
+        if name and not hall_name:
+            hall_name = name
+        if sec:
+            anchors.add(sec)
+    return hall_name, anchors
+
+
+def _merge_anchor_hosts(hosts, hall_name, anchors):
+    """主持榜把「主播 sec_uid 键」和「room:xxx 兜底键」并成一行。
+
+    礼物消息里的收礼人时有时无：有就存主播 sec_uid，没有就退回 room:<room_id>。
+    同一个主播于是被拆成两三家；合并多场次后每个 room 还各有一个兜底键，
+    榜上就会出现好几个同名行。厅名已知才动手——厅名未知就是不知道这是谁，
+    宁可不合（合并容错的代价是「拆开只是低估」，改口径前先想清楚）。
+    """
+    if not hall_name:
+        return hosts
+    hall_key = 'hall:' + hall_name
+    by_key = {}
+    for row in hosts:
+        item = dict(row)
+        key = str(item.get('recipient_key') or '')
+        if key.startswith('room:') or key in anchors:
+            key = hall_key
+        item['recipient_key'] = key
+        cur = by_key.get(key)
+        if cur is None:
+            by_key[key] = item
+            continue
+        cur['tickets'] = int(cur.get('tickets') or 0) + int(item.get('tickets') or 0)
+        cur['gift_events'] = int(cur.get('gift_events') or 0) + int(item.get('gift_events') or 0)
+        cur['last_gift_at'] = max(int(cur.get('last_gift_at') or 0),
+                                  int(item.get('last_gift_at') or 0))
+        if not str(cur.get('display') or '').strip() or cur.get('display') == hall_name:
+            cur['display'] = item.get('display') or cur.get('display')
+    rows = list(by_key.values())
+    rows.sort(key=lambda r: (-int(r.get('tickets') or 0),
+                             -int(r.get('last_gift_at') or 0),
+                             str(r.get('recipient_key') or '')))
+    return rows
+
+
 def _boards_between(conn, room_id, start, cutoff):
-    """按 [start, cutoff] 时间窗（含两端）统计游客/主持票数。"""
-    visitors = conn.execute('''
+    """按 [start, cutoff] 时间窗（含两端）统计游客/主持票数。
+
+    room_id 传单个或列表都行。日榜/区间榜传的是「同一个厅（同一主播）今天
+    的所有场次」：抖音每场直播换一个 room_id，只看当前这个 room 就只剩后半
+    场，跟 App 里看到的今日累计必然对不上。
+    """
+    if isinstance(room_id, (str, bytes)):
+        room_ids = [str(room_id)]
+    else:
+        room_ids = [str(r) for r in room_id if str(r or '').strip()]
+    if not room_ids:
+        return [], []
+    rooms_sql = ','.join('?' * len(room_ids))
+    visitors = conn.execute(f'''
         SELECT
             CASE
                 WHEN i.sec_uid <> '' THEN i.sec_uid
@@ -353,7 +432,7 @@ def _boards_between(conn, room_id, start, cutoff):
             COUNT(*) AS gift_events,
             MAX(i.timestamp) AS last_gift_at
         FROM interaction_log i
-        WHERE i.room_id = ?
+        WHERE i.room_id IN ({rooms_sql})
           AND i.type = 'gift'
           AND i.timestamp >= ?
           AND i.timestamp <= ?
@@ -361,8 +440,8 @@ def _boards_between(conn, room_id, start, cutoff):
           AND i.ticket_count > 0
         GROUP BY sender_key
         ORDER BY tickets DESC, last_gift_at DESC, sender_key ASC
-    ''', (str(room_id), start, cutoff)).fetchall()
-    hosts = conn.execute('''
+    ''', (*room_ids, start, cutoff)).fetchall()
+    hosts = conn.execute(f'''
         SELECT
             COALESCE(
                 NULLIF(a.recipient_key, ''),
@@ -380,7 +459,7 @@ def _boards_between(conn, room_id, start, cutoff):
         FROM interaction_log i
         LEFT JOIN gift_recipient_adjustments a
           ON a.interaction_id = i.id
-        WHERE i.room_id = ?
+        WHERE i.room_id IN ({rooms_sql})
           AND i.type = 'gift'
           AND i.timestamp >= ?
           AND i.timestamp <= ?
@@ -392,18 +471,44 @@ def _boards_between(conn, room_id, start, cutoff):
             'room:' || i.room_id
         )
         ORDER BY tickets DESC, last_gift_at DESC, 1 ASC
-    ''', (str(room_id), start, cutoff)).fetchall()
+    ''', (*room_ids, start, cutoff)).fetchall()
+    # 主持榜：主播 sec_uid 键 / room:xxx 兜底键 归一，别让同一主播占好几行
+    hall_name, anchors = _anchor_host_keys(conn, room_ids)
+    hosts = _merge_anchor_hosts(hosts, hall_name, anchors)
     return visitors, hosts
+
+def _rooms_with_gifts(conn, rooms, start, cutoff):
+    """从一批 room_id 里挑出「这个时间窗内真有礼物」的场次。
+
+    厅下的 room 是历史上所有场次，区间榜没必要把它们全列进说明，
+    只报这段时间确实有数据的。
+    """
+    hit = []
+    for r in rooms:
+        row = conn.execute(
+            "SELECT 1 FROM interaction_log "
+            "WHERE room_id = ? AND type = 'gift' "
+            "AND timestamp >= ? AND timestamp <= ? AND ticket_count > 0 "
+            "LIMIT 1",
+            (str(r), int(start), int(cutoff)),
+        ).fetchone()
+        if row:
+            hit.append(str(r))
+    return hit
 
 
 def query_daily_boards(conn, room_id, now):
+    """今日日榜。同一厅（同一主播）今天的所有场次一起算，不只看当前 room。"""
     init_leaderboard_schema(conn)
     day_start, day_end = beijing_day_bounds(now)
     cutoff = min(int(now), day_end - 1)
-    visitors, hosts = _boards_between(conn, room_id, day_start, cutoff)
+    rooms = hall_room_ids(conn, room_id)
+    visitors, hosts = _boards_between(conn, rooms, day_start, cutoff)
     return {
         'day_start': day_start,
         'day_end': day_end,
+        'room_ids': _rooms_with_gifts(conn, rooms, day_start, cutoff) or [str(room_id)],
+        'hall_name': resolve_hall_name(conn, room_id),
         'visitors': _rank_rows(
             merge_rows_by_identity(conn, visitors, 'sender_key'), 'sender_key'),
         'hosts': _rank_rows(
@@ -415,17 +520,21 @@ def query_daily_boards(conn, room_id, now):
 def query_range_boards(conn, room_id, start, end):
     """跨天区间榜：统计 [start, end]（秒级时间戳，含两端）内的礼物。
 
-    与日榜同一套口径，只是时间窗由调用方给——导出「18-19日」这种自选区间用。
+    与日榜同一套口径（同样合并同一厅的多场次），只是时间窗由调用方给——
+    导出「18-19日」这种自选区间用。
     """
     init_leaderboard_schema(conn)
     start = int(start)
     end = int(end)
     if end < start:
         raise ValueError('end 不能早于 start')
-    visitors, hosts = _boards_between(conn, room_id, start, end)
+    rooms = hall_room_ids(conn, room_id)
+    visitors, hosts = _boards_between(conn, rooms, start, end)
     return {
         'day_start': start,
         'day_end': end + 1,
+        'room_ids': _rooms_with_gifts(conn, rooms, start, end) or [str(room_id)],
+        'hall_name': resolve_hall_name(conn, room_id),
         'visitors': _rank_rows(
             merge_rows_by_identity(conn, visitors, 'sender_key'), 'sender_key'),
         'hosts': _rank_rows(
