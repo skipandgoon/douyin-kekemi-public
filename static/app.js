@@ -2009,7 +2009,13 @@ let dailyRankShowAll = false
 // 日榜看哪段时间：两个都空 = 今天实时；相等 = 某一天；不同 = 区间（北京时间，含首尾）
 let dailyRankRange = {start: '', end: ''}
 // 日榜统计范围：hall = 按厅合并今日/该区间所有场次（默认）；room = 只看当前这一场
-let dailyRankScope = 'hall'
+// 选择存 localStorage（跟深浅色主题一样），刷新/换厅/重启都保持上次的选择
+const DAILY_SCOPE_KEY = 'kekemi_daily_scope'
+let dailyRankScope = (() => {
+  try {
+    return localStorage.getItem(DAILY_SCOPE_KEY) === 'room' ? 'room' : 'hall'
+  } catch (_) { return 'hall' }
+})()
 
 function setDailyRankShowAll(value) {
   dailyRankShowAll = !!value
@@ -2252,6 +2258,7 @@ function applyDayPicker() {
 
 function toggleDailyRankScope() {
   dailyRankScope = dailyRankScope === 'hall' ? 'room' : 'hall'
+  try { localStorage.setItem(DAILY_SCOPE_KEY, dailyRankScope) } catch (_) {}
   lastDailyHtml = ''
   renderDailyRanks()
 }
