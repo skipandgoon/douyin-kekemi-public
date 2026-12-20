@@ -105,7 +105,7 @@ SQLITE_DB_PATH=
 
 运行 `python web_listener.py`，访问 [本地页面](http://127.0.0.1:5000)。需要常驻监听时，在 `DEFAULT_WATCH_IDS` 填入自己有权访问的抖音号，多个账号用英文逗号分隔。
 
-仓库不提供真实账号清单、Cookie 或线上演示地址。生产环境使用 [Docker / Railway 部署说明](docs/DEPLOYMENT.md)。仓库已有 Supabase 账号表迁移文件，部署者需自行配置数据库并初始化首位管理员。
+仓库不提供真实账号清单、Cookie 或线上演示地址。生产环境使用 [Docker / Railway 部署说明](docs/DEPLOYMENT.md)；不想自己构建的话，[Releases](https://github.com/skipandgoon/douyin-kekemi-public/releases) 里附了现成的镜像包（`docker load` 即可）。仓库已有 Supabase 账号表迁移文件，部署者需自行配置数据库并初始化首位管理员。
 
 ## 工作方式
 

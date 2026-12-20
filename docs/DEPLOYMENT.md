@@ -41,6 +41,19 @@ docker run --env-file .env -p 5000:5000 -v kekemi-data:/app/data kekemi
 
 `.env` 须提前填入生产配置和持久化路径。远程部署使用 HTTPS 并保持认证开启。
 
+### 不想自己 build：Releases 里的现成镜像包
+
+[Releases](https://github.com/skipandgoon/douyin-kekemi-public/releases) 会附一份 `docker save` 出来的镜像包（形如 `kekemi-<日期>-<commit>.tar.gz`，约 350 MB），导入即可用：
+
+```bash
+gunzip -c kekemi-<日期>-<commit>.tar.gz | docker load        # 导入为 kekemi:latest
+docker run -d --name kekemi --restart unless-stopped \
+  --memory 1g --memory-swap 1g --cpus 1.0 \
+  -p 5000:5000 -v kekemi-data:/app/data --env-file .env kekemi:latest
+```
+
+镜像里只有程序本身（含 Python/Node 依赖和字号兜底字体），**不含** Cookie、账号和数据库；数据仍然只在你挂载的 `/app/data` 卷里。也可以照旧用上面的 `docker build` 自己构建，两者等价。
+
 ## 首位超级管理员
 
 在服务器运行，交互输入密码：
