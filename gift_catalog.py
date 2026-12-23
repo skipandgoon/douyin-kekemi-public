@@ -275,15 +275,27 @@ def sync_douyin_prices(
               AND manual_unit_diamonds > 0
         ''').fetchall()
     }
+    # 2026-12-23：这段原来整块包在一个 with conn 里 —— 每个礼物一次
+    # interaction_log 全表扫描，实测一次 sync 攥着写锁 35~53 秒；这几十秒
+    # 应用里所有写库都报 database is locked，礼物/弹幕/告警全丢。
+    # 两条改法：① 只处理时间窗内真出现过的 gift_id；② 每件礼物单独提交，
+    # 写锁只攥毫秒级。调用方不再需要外层事务（提交由这里管）。
+    present_ids = {
+        str(row[0])
+        for row in conn.execute(
+            '''SELECT DISTINCT gift_id FROM interaction_log
+               WHERE type = 'gift' AND timestamp >= ?''', (cutoff,)).fetchall()
+    }
     updated = 0
-    with conn:
-        for raw_id, raw_price in price_by_gift_id.items():
-            gift_id = str(raw_id or '').strip()
-            price = _positive_int(
-                getattr(raw_price, 'unit_diamonds', raw_price)
-            )
-            if not gift_id or price is None or gift_id in manual_ids:
-                continue
+    for raw_id, raw_price in price_by_gift_id.items():
+        gift_id = str(raw_id or '').strip()
+        price = _positive_int(
+            getattr(raw_price, 'unit_diamonds', raw_price)
+        )
+        if (not gift_id or price is None or gift_id in manual_ids
+                or gift_id not in present_ids):
+            continue
+        with conn:
             conn.execute('''
                 UPDATE gift_catalog
                 SET observed_unit_diamonds = ?, price_pending = 0

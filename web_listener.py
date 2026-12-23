@@ -350,6 +350,13 @@ def _init_db():
         CREATE INDEX IF NOT EXISTS idx_interaction_room_time
         ON interaction_log(room_id, timestamp)
     ''')
+    # 2026-12-23：礼物价格回算按 gift_id 查近 7 天的记录，没这个索引就是
+    # 每件礼物全表扫一遍（184 件 × 33 万行），一次回算要 35~53 秒，
+    # 期间整个应用写不了库。索引建好后同样的事降到毫秒级。
+    conn.execute('''
+        CREATE INDEX IF NOT EXISTS idx_interaction_gift_time
+        ON interaction_log(type, gift_id, timestamp)
+    ''')
     conn.execute('''
         CREATE TABLE IF NOT EXISTS user_levels (
             user_key TEXT PRIMARY KEY,
